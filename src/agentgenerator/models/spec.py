@@ -10,6 +10,8 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from agentgenerator.netpolicy import HTTP_METHODS, READ_ONLY_METHODS, host_of
+
 from .diagnostics import Diagnostic
 from .ir import EdgeKind, ExecutionType
 
@@ -23,11 +25,16 @@ SYSTEM_FIELDS: dict[str, dict[str, Any]] = {
     "api_outcomes": {"type": "dict", "description": "接口节点结果分类 {node_id: outcome}（结果边路由依据）"},
     "errors": {"type": "list", "description": "运行期非致命错误（规则求值、字段校正、接口异常等）"},
 }
-AGENT_FORBIDDEN_WRITES = {"api_outcomes", "errors", "user_input"}
+AGENT_FORBIDDEN_WRITES = set(SYSTEM_FIELDS)  # 任何节点都不允许写系统字段（只由运行时维护）
 API_OUTCOMES = ("success", "not_found", "auth_error", "client_error", "error")
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SECRET_LIKE = re.compile(r"(\bsk-[A-Za-z0-9_\-]{6,}|Bearer\s+\S{6,})")
+_OPERATION_ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_.\-]{0,127}$")
+_SECRET_REF = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+# 参数名允许 OpenAPI 常见的 ``X-Request-Id`` / ``page[size]``（生成代码时映射成安全标识符），
+# 但禁止会破坏路径模板或 URL 结构的字符与空白 / 控制字符。
+_PARAM_FORBIDDEN_CHARS = set('{}/\\?#%&="\'`')
 
 
 class _Strict(BaseModel):
@@ -47,6 +54,8 @@ class SourceSnapshot(_Strict):
     canvas_revision: int | None = None
     source_hash: str | None = None
     ir_version: str | None = None
+    import_errors: list[str] = Field(default_factory=list)
+    """上游导入阶段的 error 级诊断（如悬空边被丢弃）。非空即阻断编译：必须修正上游后重新导入。"""
 
 
 class StateField(_Strict):
@@ -69,6 +78,8 @@ class NodeSource(_Strict):
     x: float | None = None
     y: float | None = None
     color: str | None = None
+    class_id: str | None = None        # 上游 properties.classId（本体类，M2 接 OntologyProvider 校验）
+    class_label: str | None = None     # 上游 properties.classLabel
 
 
 class Assignment(_Strict):
@@ -87,14 +98,14 @@ class ApiConfig(_Strict):
     path_params: dict[str, str] = Field(default_factory=dict)   # 参数名 -> 安全表达式
     query_params: dict[str, str] = Field(default_factory=dict)
     result_field: str | None = None
-    timeout_s: float = 10.0
+    timeout_s: float = Field(default=10.0, gt=0, le=300)
 
 
 class AgentConfig(_Strict):
     instruction: str
     reads: list[str] = Field(default_factory=list)
     writes: list[str] = Field(default_factory=list)
-    max_attempts: int = 2
+    max_attempts: int = Field(default=2, ge=1, le=5)
 
 
 class HumanConfig(_Strict):
@@ -218,16 +229,53 @@ class AgentSpec(_Strict):
 
 def is_identifier(name: str) -> bool:
     """ASCII 标识符（用于 Bot 名、节点 ID：会成为模块名）。"""
-    return bool(_IDENT.match(name)) and not keyword.iskeyword(name)
+    return isinstance(name, str) and bool(_IDENT.match(name)) and not keyword.iskeyword(name)
+
+
+def is_module_name(name: str) -> bool:
+    """可安全作为生成包内模块 / 文件名的标识符：ASCII 标识符且不以下划线开头（防止覆盖 ``__init__`` 等）。"""
+    return is_identifier(name) and not name.startswith("_")
 
 
 def is_field_name(name: str) -> bool:
     """State 字段名：允许中文等 Unicode 标识符（如上游“水位”）。"""
-    return name.isidentifier() and not keyword.iskeyword(name) and not name.startswith("_")
+    return isinstance(name, str) and name.isidentifier() and not keyword.iskeyword(name) and not name.startswith("_")
 
 
-def validate_spec(spec: AgentSpec) -> list[Diagnostic]:
-    """编译前的确定性校验。error 级别会阻止编译。"""
+def is_operation_id(value: str) -> bool:
+    return isinstance(value, str) and bool(_OPERATION_ID.match(value))
+
+
+def is_param_name(name: str) -> bool:
+    """OpenAPI 参数名是否可安全使用（可以不是 Python 标识符，生成代码时会做安全映射）。"""
+    return (isinstance(name, str) and 0 < len(name) <= 128 and name.isprintable()
+            and not any(ch.isspace() or ch in _PARAM_FORBIDDEN_CHARS for ch in name))
+
+
+def reachable_nodes(graph: GraphSpec) -> set[str]:
+    """从入口出发沿出边可达的节点集合。"""
+    adjacency: dict[str, list[str]] = {}
+    for e in graph.edges:
+        adjacency.setdefault(e.source, []).append(e.target)
+    ids = {n.id for n in graph.nodes}
+    if graph.entry not in ids:
+        return set()
+    seen, stack = {graph.entry}, [graph.entry]
+    while stack:
+        for nxt in adjacency.get(stack.pop(), []):
+            if nxt not in seen:
+                seen.add(nxt)
+                stack.append(nxt)
+    return seen
+
+
+def validate_spec(spec: AgentSpec, *, allow_write_methods: bool = False,
+                  allowed_hosts: Any = None) -> list[Diagnostic]:
+    """编译前的确定性校验。error 级别会阻止编译。
+
+    - ``allow_write_methods``：M1/M2 默认 False，接口节点只能绑定只读方法（GET / HEAD）；M3 写操作再开启。
+    - ``allowed_hosts``：平台出站主机白名单（None 表示不校验，例如离线单元测试 / 剥离工程）。
+    """
     from agentgenerator.compiler.runtime_lib.expr import ExprError, referenced_names  # 避免循环导入
 
     diags: list[Diagnostic] = []
@@ -237,13 +285,63 @@ def validate_spec(spec: AgentSpec) -> list[Diagnostic]:
 
     if not is_identifier(spec.bot.name):
         err("bot_name_invalid", f"bot.name 必须是合法 Python 标识符: {spec.bot.name!r}")
+    for item in spec.source_snapshot.import_errors:
+        err("source_import_error", f"上游导入存在未解决的结构错误（需修正上游 JSON 后重新导入）: {item}")
 
     known_fields = {f.name for f in spec.state_fields} | set(SYSTEM_FIELDS)
+    seen_fields: set[str] = set()
     for f in spec.state_fields:
         if not is_field_name(f.name):
             err("field_name_invalid", f"State 字段名不合法: {f.name!r}")
         if f.name in SYSTEM_FIELDS:
             err("field_reserved", f"State 字段与系统字段重名: {f.name}")
+        if f.name in seen_fields:
+            err("field_duplicate", f"State 字段重复声明: {f.name}")
+        seen_fields.add(f.name)
+        if f.enum is not None and not all(isinstance(v, (str, int, float, bool)) or v is None for v in f.enum):
+            err("field_enum_invalid", f"字段 {f.name} 的枚举值只能是字符串 / 数字 / 布尔 / null")
+
+    # ---- 能力（OpenAPI 绑定）：会成为生成包内的模块名、函数名与 URL ----------------
+    cap_ids: set[str] = set()
+    for cap in spec.capabilities:
+        if not is_module_name(cap.id):
+            err("capability_id_invalid", f"能力 ID 必须是不以下划线开头的 ASCII 标识符: {cap.id!r}")
+        if cap.id in cap_ids:
+            err("capability_id_duplicate", f"能力 ID 重复: {cap.id}")
+        cap_ids.add(cap.id)
+        if cap.secret_ref is not None and not _SECRET_REF.match(cap.secret_ref):
+            err("secret_ref_invalid", f"能力 {cap.id} 的 secret_ref 必须是环境变量风格的名字: {cap.secret_ref!r}")
+        if cap.auth == "bearer" and not cap.secret_ref:
+            err("secret_ref_missing", f"能力 {cap.id} 使用 Bearer 鉴权但没有 secret_ref", level="warning")
+        for label, url in (("base_url", cap.base_url), ("openapi_url", cap.openapi_url)):
+            if not url:
+                continue
+            host = host_of(url)
+            if host is None:
+                err("capability_url_invalid", f"能力 {cap.id} 的 {label} 必须是 http(s) 绝对地址: {url!r}")
+            elif allowed_hosts is not None and host not in allowed_hosts:
+                err("capability_host_not_allowed",
+                    f"能力 {cap.id} 的 {label} 主机 {host!r} 不在出站白名单 {sorted(allowed_hosts)} 内")
+        op_ids: set[str] = set()
+        for op in cap.operations:
+            if not is_operation_id(op.operation_id):
+                err("operation_id_invalid", f"能力 {cap.id} 的 operationId 不合法: {op.operation_id!r}")
+            if op.operation_id in op_ids:
+                err("operation_id_duplicate", f"能力 {cap.id} 中 operationId 重复: {op.operation_id}")
+            op_ids.add(op.operation_id)
+            if op.method.upper() not in HTTP_METHODS:
+                err("operation_method_invalid", f"操作 {op.operation_id} 的 HTTP 方法不合法: {op.method!r}")
+            if not op.path.startswith("/") or "://" in op.path or not op.path.isprintable():
+                err("operation_path_invalid", f"操作 {op.operation_id} 的路径必须以 / 开头的相对路径: {op.path!r}")
+            params = [*op.path_params, *op.query_params]
+            for name in params:
+                if not is_param_name(name):
+                    err("param_name_invalid", f"操作 {op.operation_id} 的参数名不合法: {name!r}")
+            if len(params) != len(set(params)):
+                err("param_name_duplicate", f"操作 {op.operation_id} 的参数名重复: {params}")
+            for name in op.path_params:
+                if "{" + name + "}" not in op.path:
+                    err("path_param_not_in_path", f"操作 {op.operation_id} 的路径参数 {name!r} 不在路径模板中")
 
     def check_expr(expr: str, node: str | None = None, edge: str | None = None) -> None:
         try:
@@ -259,6 +357,11 @@ def validate_spec(spec: AgentSpec) -> list[Diagnostic]:
         if name not in known_fields:
             err("field_undeclared", f"{what} 引用了未声明字段: {name}", node)
 
+    def check_write(name: str, node: str, code: str, what: str) -> None:
+        check_field(name, node, what)
+        if name in SYSTEM_FIELDS:
+            err(code, f"{what}不允许写系统字段: {name}", node)
+
     node_ids = [n.id for n in spec.graph.nodes]
     if len(node_ids) != len(set(node_ids)):
         err("node_id_duplicate", "Spec 节点 ID 重复")
@@ -267,15 +370,15 @@ def validate_spec(spec: AgentSpec) -> list[Diagnostic]:
         err("entry_missing", f"入口节点不存在: {spec.graph.entry}")
 
     for node in spec.graph.nodes:
-        if not is_identifier(node.id):
-            err("node_id_invalid", f"节点 ID 必须是合法 Python 标识符: {node.id!r}", node.id)
+        if not is_module_name(node.id):
+            err("node_id_invalid", f"节点 ID 必须是不以下划线开头的 ASCII 标识符: {node.id!r}", node.id)
         et = node.execution_type
         config = getattr(node, et.value)
         if config is None:
             err("node_config_missing", f"{et.value} 节点缺少配置", node.id)
         elif et is ExecutionType.rule:
             for a in node.rule.assignments:  # type: ignore[union-attr]
-                check_field(a.field, node.id, "规则赋值")
+                check_write(a.field, node.id, "rule_write_forbidden", "规则赋值")
                 check_expr(a.expr, node.id)
         elif et is ExecutionType.api:
             api = node.api
@@ -290,29 +393,43 @@ def validate_spec(spec: AgentSpec) -> list[Diagnostic]:
                     missing = sorted(set(op.path_params) - set(api.path_params))  # type: ignore[union-attr]
                     if missing:
                         err("path_param_unmapped", f"路径参数未映射: {missing}", node.id)
+                    unknown = sorted((set(api.path_params) - set(op.path_params))  # type: ignore[union-attr]
+                                     | (set(api.query_params) - set(op.query_params)))  # type: ignore[union-attr]
+                    if unknown:
+                        err("param_unknown", f"接口 {op.operation_id} 没有这些参数: {unknown}", node.id)
+                    if not allow_write_methods and op.method.upper() not in READ_ONLY_METHODS:
+                        err("api_method_not_allowed",
+                            f"当前阶段只允许只读接口（GET / HEAD），{op.operation_id} 为 {op.method.upper()}"
+                            "（写操作需在 M3 显式开启 allow_write_methods）", node.id)
             for expr in [*api.path_params.values(), *api.query_params.values()]:  # type: ignore[union-attr]
                 check_expr(expr, node.id)
             if api.result_field:  # type: ignore[union-attr]
-                check_field(api.result_field, node.id, "接口结果字段")  # type: ignore[union-attr]
+                check_write(api.result_field, node.id, "api_result_field_forbidden", "接口结果字段")  # type: ignore[union-attr]
         elif et is ExecutionType.agent:
             for name in node.agent.reads:  # type: ignore[union-attr]
                 check_field(name, node.id, "Agent 读取")
             for name in node.agent.writes:  # type: ignore[union-attr]
-                check_field(name, node.id, "Agent 写入")
-                if name in AGENT_FORBIDDEN_WRITES:
-                    err("agent_write_forbidden", f"Agent 节点不允许写系统字段: {name}", node.id)
+                check_write(name, node.id, "agent_write_forbidden", "Agent 节点")
         elif et is ExecutionType.human:
-            for name in [*node.human.show_fields, node.human.decision_field]:  # type: ignore[union-attr]
-                check_field(name, node.id, "人工确认")
+            for name in node.human.show_fields:  # type: ignore[union-attr]
+                check_field(name, node.id, "人工确认展示")
+            check_write(node.human.decision_field, node.id, "human_decision_field_forbidden",  # type: ignore[union-attr]
+                        "人工确认结果字段")
 
         outs = spec.graph.out_edges(node.id)
         kinds = {e.kind for e in outs}
         if et is ExecutionType.api:
             if EdgeKind.decision in kinds:
                 err("api_decision_edge", "接口节点只能有结果边（成功/查无/报错）；业务条件请放到其后的规则节点", node.id)
+            seen_outcomes: set[str] = set()
             for e in outs:
-                if e.kind is EdgeKind.outcome and e.outcome not in API_OUTCOMES:
+                if e.kind is not EdgeKind.outcome:
+                    continue
+                if e.outcome not in API_OUTCOMES:
                     err("outcome_invalid", f"结果边 outcome 不合法: {e.outcome!r}", node.id, e.id)
+                elif e.outcome in seen_outcomes:
+                    err("outcome_duplicate", f"接口节点存在重复的 {e.outcome} 结果边", node.id, e.id)
+                seen_outcomes.add(e.outcome or "")
         else:
             if EdgeKind.outcome in kinds:
                 err("outcome_edge_on_non_api", "只有接口节点可以有结果边", node.id)
@@ -328,7 +445,16 @@ def validate_spec(spec: AgentSpec) -> list[Diagnostic]:
                 else:
                     check_expr(e.condition, node.id, e.id)
 
+    edge_ids = [e.id for e in spec.graph.edges]
+    if len(edge_ids) != len(set(edge_ids)):
+        err("edge_id_duplicate", "Spec 边 ID 重复")
     for e in spec.graph.edges:
         if e.source not in ids or e.target not in ids:
             err("edge_dangling", f"边端点不存在: {e.source} -> {e.target}", edge=e.id)
+
+    if spec.graph.entry in ids:
+        reached = reachable_nodes(spec.graph)
+        for node in spec.graph.nodes:
+            if node.id not in reached:
+                err("node_unreachable", f"节点「{node.name}」从入口 {spec.graph.entry} 不可达", node.id)
     return diags

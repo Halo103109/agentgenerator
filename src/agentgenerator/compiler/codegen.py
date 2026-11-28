@@ -23,20 +23,40 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import keyword
+import os
 import pprint
 import re
+import shutil
+import tempfile
+import threading
+import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from agentgenerator import __version__
 from agentgenerator.models.diagnostics import Diagnostic
 from agentgenerator.models.ir import EdgeKind, ExecutionType
 from agentgenerator.models.spec import SYSTEM_FIELDS, AgentSpec, SpecNode, StateField, validate_spec
 
-__all__ = ["compile_spec", "CompileResult", "ManagedFilesModifiedError", "SpecValidationError", "MANIFEST_NAME"]
+__all__ = [
+    "compile_spec",
+    "render_package",
+    "CompileResult",
+    "ManagedFilesModifiedError",
+    "SpecValidationError",
+    "UnsafeOutputPathError",
+    "MANIFEST_NAME",
+    "BUILDS_DIR",
+    "rollback_publish",
+]
 
 MANIFEST_NAME = ".managed_manifest.json"
+BUILDS_DIR = ".builds"          # 不可变构建目录：<output_root>/.builds/<bot>/<build_id>/
+KEEP_BUILDS = 3                 # 至少保留最近 N 个构建（正在加载旧构建的读者不受影响）
+BUILD_GC_GRACE_S = 120.0        # 构建目录被替换后至少保留这么久才回收
 RUNTIME_LIB_SRC = Path(__file__).parent / "runtime_lib"
 PROTECTED_PREFIX = "agent/custom/"
 HEADER = "# 由 agentgenerator {version} 根据 spec.yaml 生成（Spec 内容哈希 {short}）。请勿手改：定制逻辑放在 agent/custom/。\n"
@@ -66,6 +86,8 @@ class CompileResult:
     protected_kept: list[str] = field(default_factory=list)
     removed_stale: list[str] = field(default_factory=list)
     forced_overwrites: list[str] = field(default_factory=list)
+    build_dir: Path | None = None          # 本次发布的不可变构建目录
+    previous_build: Path | None = None     # 发布前指针指向的构建（回滚用；首次发布为 None）
 
 
 # ---------------------------------------------------------------------------
@@ -77,10 +99,38 @@ def _py(value: Any, indent: int = 0) -> str:
 
 
 def _triple(text: str) -> str:
-    body = text.replace("\\", "\\\\").replace('"""', '\\"\\"\\"')
-    if body.endswith('"'):
-        body = body[:-1] + '\\"'
-    return '"""' + body + '"""'
+    """把任意文本安全地放进三引号字符串（docstring）：转义反斜杠、所有双引号与除换行 / 制表外的不可打印字符。"""
+    out: list[str] = []
+    for ch in text:
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch in "\n\t" or ch.isprintable():
+            out.append(ch)
+        else:  # \r、\x00、\u2028 等：写成转义序列，不让它们改变源码结构
+            out.append(ch.encode("unicode_escape").decode("ascii"))
+    return '"""' + "".join(out) + '"""'
+
+
+def _comment(text: Any, limit: int = 120) -> str:
+    """生成代码注释里的用户文本：剥离 \\r / \\n 等所有换行与控制字符，避免逃逸出注释形成可执行语句。"""
+    flat = "".join(ch if ch.isprintable() else " " for ch in str(text if text is not None else ""))
+    flat = re.sub(r"\s+", " ", flat).strip()
+    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
+
+
+def _safe_ident(name: str, taken: set[str], prefix: str = "p") -> str:
+    """把任意参数名 / 操作名映射成不与已占用名字冲突的安全 ASCII 标识符（绝不把原始名字裸拼进代码）。"""
+    base = re.sub(r"[^0-9a-zA-Z_]", "_", name)
+    base = re.sub(r"_+", "_", base).strip("_") or prefix
+    if base[0].isdigit() or keyword.iskeyword(base) or base.startswith("_"):
+        base = f"{prefix}_{base}"
+    candidate, n = base, 2
+    while candidate in taken or keyword.iskeyword(candidate):
+        candidate, n = f"{base}_{n}", n + 1
+    taken.add(candidate)
+    return candidate
 
 
 def _sha(content: str | bytes) -> str:
@@ -89,9 +139,7 @@ def _sha(content: str | bytes) -> str:
 
 
 def _snake(name: str) -> str:
-    s = re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", name)
-    s = re.sub(r"[^0-9a-zA-Z_]", "_", s).lower().strip("_")
-    return s if s and not s[0].isdigit() else f"op_{s}"
+    return re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", name)
 
 
 _TYPE_MAP = {"str": "str", "int": "int", "float": "float", "bool": "bool", "date": "str",
@@ -108,7 +156,7 @@ def _annotation(f: StateField) -> str:
 def _node_doc(node: SpecNode, kind_label: str, extra: str = "") -> str:
     src = node.source
     lines = [
-        f"{kind_label}「{node.name}」",
+        f"{kind_label}「{_comment(node.name)}」",
         "",
         f"Spec 节点 ID : {node.id}",
         f"上游节点     : {src.node_id or '-'}（step_key={src.step_key or '-'}）",
@@ -117,6 +165,8 @@ def _node_doc(node: SpecNode, kind_label: str, extra: str = "") -> str:
         lines.append(f"上游原文     : {src.raw_label}")
     if src.business_type or src.kind or src.role:
         lines.append(f"业务类型/结构 : type={src.business_type or '-'} kind={src.kind or '-'} role={src.role or '-'}")
+    if src.class_id or src.class_label:
+        lines.append(f"本体类       : {src.class_label or '-'}（classId={src.class_id or '-'}）")
     if node.needs_review:
         lines.append("待审核       : 是（上游未采纳或信息不全，请业务确认）")
     if extra:
@@ -140,7 +190,7 @@ def _render_init(spec: AgentSpec, spec_hash: str) -> str:
     return f'''{_triple(title + usage)}
 from .deps import SECRET_REFS, AgentDeps
 from .graph import ENTRY_NODE, build_graph, compile_graph
-from .state import FIELD_SPECS, AgentState
+from .state import FIELD_SPECS, SYSTEM_FIELD_NAMES, AgentState
 
 BOT_NAME = {spec.bot.name!r}
 SPEC_REVISION = {spec.revision!r}
@@ -155,30 +205,36 @@ __all__ = [
     "SECRET_REFS",
     "SPEC_HASH",
     "SPEC_REVISION",
+    "SYSTEM_FIELD_NAMES",
     "build_graph",
     "compile_graph",
 ]
 '''
 
 
-def _render_deps(spec: AgentSpec) -> str:
+def _render_deps(spec: AgentSpec, allow_write_methods: bool = False) -> str:
     refs = sorted({c.secret_ref for c in spec.capabilities if c.secret_ref})
     endpoints = {c.id: c.base_url for c in spec.capabilities}
-    return f'''"""统一外接插槽（依赖注入）：模型、存档器、长期记忆、HTTP、密钥、检索、人工确认、追踪。
+    return f'''"""统一外接插槽（依赖注入）：模型、存档器、长期记忆、HTTP、密钥、检索、人工确认、追踪、出站策略。
 
 生成代码只通过这里拿外部依赖，嵌入外部工程时按需注入即可；凭证只经 secrets 注入，绝不写进代码。
 """
 import os
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Collection, Mapping
 
 import httpx
+
+from .runtime_lib.http import default_allowed_hosts, url_origin
 
 # 本 Bot 用到的凭证引用名（值从环境变量 / 密钥服务注入）
 SECRET_REFS: tuple[str, ...] = {tuple(refs)!r}
 
 # 能力默认地址（来自 Spec；切换环境时用 AgentDeps.endpoints 覆盖）
 DEFAULT_ENDPOINTS: dict[str, str] = {_py(endpoints, 4)}
+
+# 是否允许非只读 HTTP 方法（编译期决定；M1/M2 为 False，M3 写操作显式开启）
+ALLOW_WRITE_METHODS: bool = {bool(allow_write_methods)!r}
 
 
 @dataclass
@@ -202,11 +258,32 @@ class AgentDeps:
     endpoints: Mapping[str, str] = field(default_factory=dict)
     """capability_id -> base_url 覆盖。"""
     http_timeout_s: float = 10.0
+    allowed_hosts: Collection[str] | None = None
+    """出站主机白名单；为空时 = 本地回环 + DEFAULT_ENDPOINTS + endpoints 中的主机。不在白名单的请求直接拒绝。"""
+    allow_write_methods: bool = ALLOW_WRITE_METHODS
+    """是否允许 POST / PUT / PATCH / DELETE 等写方法。"""
+    secret_origins: Mapping[str, Collection[str]] | None = None
+    """secret_ref -> 允许携带该凭证的目标 origin（scheme://host:port）。为空时 = 该能力自身的地址
+    （DEFAULT_ENDPOINTS / endpoints）。多个服务共用主机时请显式配置，防止 A 服务的凭证被配到 B 服务上发出去。"""
 
     def get_http_client(self) -> httpx.Client:
         if self.http_client is None:
             self.http_client = httpx.Client(timeout=self.http_timeout_s)
         return self.http_client
+
+    def outbound_hosts(self) -> frozenset[str]:
+        if self.allowed_hosts is not None:
+            return frozenset(h.lower() for h in self.allowed_hosts)
+        return default_allowed_hosts([*DEFAULT_ENDPOINTS.values(), *(self.endpoints or {{}}).values()])
+
+    def credential_origins(self, capability_id: str, secret_ref: str | None) -> frozenset[str]:
+        if not secret_ref:
+            return frozenset()
+        if self.secret_origins is not None:
+            urls = list(self.secret_origins.get(secret_ref, ()))
+        else:
+            urls = [DEFAULT_ENDPOINTS.get(capability_id, ""), (self.endpoints or {{}}).get(capability_id, "")]
+        return frozenset(o for o in map(url_origin, urls) if o)
 
     @staticmethod
     def secrets_from_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -235,11 +312,13 @@ def _render_state(spec: AgentSpec) -> str:
         "    # ---- 业务字段 ----",
     ]
     for f in spec.state_fields:
-        comment = f.description + (f"  [本体: {f.ontology_ref}]" if f.ontology_ref else "")
+        comment = _comment(f.description + (f"  [本体: {f.ontology_ref}]" if f.ontology_ref else ""))
         lines.append(f"    {f.name}: {_annotation(f)}" + (f"  # {comment}" if comment else ""))
     specs = {**{k: v for k, v in SYSTEM_FIELDS.items()},
              **{f.name: f.model_dump(exclude={"name"}, exclude_none=True) for f in spec.state_fields}}
-    lines += ["", "", "# 字段声明（Agent 节点据此校正大模型输出：类型 / 枚举）",
+    lines += ["", "", "# 系统字段：只由运行时维护，节点与外部输入都不能写",
+              f"SYSTEM_FIELD_NAMES: tuple[str, ...] = {tuple(SYSTEM_FIELDS)!r}",
+              "", "# 字段声明（Agent 节点据此校正大模型输出：类型 / 枚举；托管运行时据此校验外部输入）",
               f"FIELD_SPECS: dict[str, dict[str, Any]] = {_py(specs)}", ""]
     return "\n".join(lines)
 
@@ -257,6 +336,10 @@ SYSTEM_PROMPT = {_triple(system)}
 '''
 
 
+_TOOL_MODULE_NAMES = {"Any", "Mapping", "ApiResult", "call_operation", "outbound_policy", "CAPABILITY",
+                      "OPERATIONS", "call"}
+
+
 def _render_tools(spec: AgentSpec) -> dict[str, str]:
     files = {"agent/tools/__init__.py": '"""绑定好的接口调用工具（按能力分文件）。"""\n'}
     for cap in spec.capabilities:
@@ -266,21 +349,33 @@ def _render_tools(spec: AgentSpec) -> dict[str, str]:
                                 "summary": o.summary, "path_params": o.path_params, "query_params": o.query_params}
                for o in cap.operations}
         funcs = []
+        func_names = set(_TOOL_MODULE_NAMES)
         for o in cap.operations:
-            params = [*o.path_params, *o.query_params]
-            sig = ", ".join(["deps: Any", *(["*"] if params else []), *[f"{p}: Any" for p in o.path_params],
-                             *[f"{p}: Any = None" for p in o.query_params]])
-            pp = "{" + ", ".join(f"{p!r}: {p}" for p in o.path_params) + "}"
-            qp = "{" + ", ".join(f"{p!r}: {p}" for p in o.query_params) + "}"
+            fname = _safe_ident(_snake(o.operation_id).lower(), func_names, prefix="op")
+            # 参数名可能是 X-Request-Id / page[size] / from 等：映射成安全标识符，原始名只以 repr 出现在字典键里
+            arg_names: set[str] = {"deps"}
+            path_args = [(p, _safe_ident(p, arg_names)) for p in o.path_params]
+            query_args = [(p, _safe_ident(p, arg_names)) for p in o.query_params]
+            sig = ", ".join(["deps: Any", *(["*"] if path_args or query_args else []),
+                             *[f"{a}: Any" for _, a in path_args], *[f"{a}: Any = None" for _, a in query_args]])
+            pp = "{" + ", ".join(f"{p!r}: {a}" for p, a in path_args) + "}"
+            qp = "{" + ", ".join(f"{p!r}: {a}" for p, a in query_args) + "}"
+            mapping = [f"{p} -> {a}" for p, a in [*path_args, *query_args] if p != a]
+            doc = f"{o.method} {o.path} —— {o.summary or o.operation_id}"
+            if mapping:
+                doc += "\n\n参数名映射（原名 -> 形参）：" + "，".join(mapping)
             funcs.append(f'''
 
-def {_snake(o.operation_id)}({sig}) -> ApiResult:
-    """{o.method} {o.path} —— {o.summary or o.operation_id}"""
+def {fname}({sig}) -> ApiResult:
+    {_triple(doc)}
     return call(deps, {o.operation_id!r}, path_params={pp}, query_params={qp})''')
-        files[f"agent/tools/{cap.id}.py"] = f'''"""能力「{cap.title or cap.id}」（OpenAPI）绑定。凭证只通过 deps.secrets[{cap.secret_ref!r}] 注入。"""
+        module_doc = (f"能力「{cap.title or cap.id}」（OpenAPI）绑定。凭证只通过 deps.secrets[{cap.secret_ref!r}] 注入，"
+                      "且只发往出站白名单内的主机。")
+        files[f"agent/tools/{cap.id}.py"] = f'''{_triple(module_doc)}
 from typing import Any, Mapping
 
 from ..runtime_lib.http import ApiResult, call_operation
+from ..runtime_lib.nodes import outbound_policy
 
 CAPABILITY: dict[str, Any] = {_py(capability)}
 
@@ -289,15 +384,18 @@ OPERATIONS: dict[str, dict[str, Any]] = {_py(ops)}
 
 def call(deps: Any, operation_id: str, *, path_params: Mapping[str, Any] | None = None,
          query_params: Mapping[str, Any] | None = None, timeout: float = 10.0) -> ApiResult:
-    """直接调用某个操作（供 custom/ 扩展或调试使用）。"""
+    """直接调用某个操作（供 custom/ 扩展或调试使用）。遵守只读方法与出站主机白名单。"""
     op = OPERATIONS[operation_id]
     base_url = (deps.endpoints or {{}}).get(CAPABILITY["id"]) or CAPABILITY["base_url"]
     headers = {{}}
     token = (deps.secrets or {{}}).get(CAPABILITY["secret_ref"] or "")
     if CAPABILITY["auth"] == "bearer" and token:
         headers["Authorization"] = f"Bearer {{token}}"
+    allowed_hosts, allow_write, credential_origins = outbound_policy(deps, CAPABILITY)
     return call_operation(deps.get_http_client(), method=op["method"], base_url=base_url, path=op["path"],
-                          path_params=path_params, query_params=query_params, headers=headers, timeout=timeout)
+                          path_params=path_params, query_params=query_params, headers=headers, timeout=timeout,
+                          allowed_hosts=allowed_hosts, allow_write=allow_write,
+                          credential_origins=credential_origins)
 ''' + "".join(funcs) + "\n"
     return files
 
@@ -402,17 +500,22 @@ def build(deps: AgentDeps):
 '''
 
 
+def _node_alias(node_id: str) -> str:
+    """节点模块在 graph.py 中的别名：统一加 ``_node_`` 前缀，避免与 graph / deps / END 等局部名冲突。"""
+    return f"_node_{node_id}"
+
+
 def _render_graph(spec: AgentSpec) -> str:
     g = spec.graph
-    names = {n.id: n.name for n in g.nodes}
-    imports = ", ".join(n.id for n in g.nodes)
+    names = {n.id: _comment(n.name, 60) for n in g.nodes}
     out: list[str] = [
-        _triple(f"「{spec.bot.display_name or spec.bot.name}」流程图（{len(g.nodes)} 个节点，{len(g.edges)} 条边）。"
-                "\n\n决策边：按业务条件分流（安全表达式）；结果边：按接口结果分叉；顺序边：无条件。\n"),
+        _triple(f"「{_comment(spec.bot.display_name or spec.bot.name, 60)}」流程图"
+                f"（{len(g.nodes)} 个节点，{len(g.edges)} 条边）。"
+                "\n\n决策边：按业务条件分流（安全表达式，求值失败即中断）；结果边：按接口结果分叉；顺序边：无条件。\n"),
         "from langgraph.graph import END, START, StateGraph",
         "",
         "from .deps import AgentDeps",
-        "from .nodes import " + imports,
+        *[f"from .nodes import {n.id} as {_node_alias(n.id)}" for n in g.nodes],
         "from .runtime_lib.nodes import make_decision_router, make_outcome_router",
         "from .state import AgentState",
         "",
@@ -431,36 +534,33 @@ def _render_graph(spec: AgentSpec) -> str:
         "    # ---- 节点 ----",
     ]
     for n in g.nodes:
-        out.append(f"    graph.add_node({n.id!r}, {n.id}.build(deps))  # {n.execution_type.value}: {n.name}")
+        out.append(f"    graph.add_node({n.id!r}, {_node_alias(n.id)}.build(deps))"
+                   f"  # {n.execution_type.value}: {names[n.id]}")
     out += ["", "    graph.add_edge(START, ENTRY_NODE)", "", "    # ---- 边 ----"]
-
-    def target(t: str) -> str:
-        return "END" if t == "__end__" else repr(t)
 
     for n in g.nodes:
         edges = g.out_edges(n.id)
         if not edges:
-            out.append(f"    graph.add_edge({n.id!r}, END)  # 「{n.name}」为终点")
+            out.append(f"    graph.add_edge({n.id!r}, END)  # 「{names[n.id]}」为终点")
             continue
         kinds = {e.kind for e in edges}
         if kinds == {EdgeKind.sequence}:
             e = edges[0]
-            out.append(f"    graph.add_edge({n.id!r}, {e.target!r})  # 顺序边：{n.name} → {names[e.target]}")
+            out.append(f"    graph.add_edge({n.id!r}, {e.target!r})  # 顺序边：{names[n.id]} → {names[e.target]}")
             continue
         if EdgeKind.outcome in kinds or n.execution_type is ExecutionType.api:
             mapping: dict[str, str] = {}
             for e in edges:
-                outcome = e.outcome or "success"
-                mapping.setdefault(outcome, e.target)
+                mapping[e.outcome or "success"] = e.target  # validate_spec 已保证 outcome 不重复
             dests = list(dict.fromkeys(mapping.values()))
             if "success" not in mapping or "error" not in mapping:
                 dests.append("__end__")
             out += [
-                f"    # 结果边：{n.name}（" + "，".join(f"{k}→{names[v]}" for k, v in mapping.items()) + "）",
+                f"    # 结果边：{names[n.id]}（" + "，".join(f"{k}→{names[v]}" for k, v in mapping.items()) + "）",
                 "    graph.add_conditional_edges(",
                 f"        {n.id!r},",
                 f"        make_outcome_router({n.id!r}, {_py(mapping, 8)}, fallback=None, deps=deps),",
-                f"        [{', '.join(target(d) for d in dests)}],",
+                f"        [{', '.join('END' if d == '__end__' else repr(d) for d in dests)}],",
                 "    )",
             ]
             continue
@@ -470,7 +570,7 @@ def _render_graph(spec: AgentSpec) -> str:
         if default is None:
             dests.append("__end__")
         out += [
-            f"    # 决策边：{n.name}",
+            f"    # 决策边：{names[n.id]}",
             "    graph.add_conditional_edges(",
             f"        {n.id!r},",
             "        make_decision_router(",
@@ -478,14 +578,15 @@ def _render_graph(spec: AgentSpec) -> str:
             "            [",
         ]
         for e in branches:
-            out.append(f"                ({e.id!r}, {e.condition!r}, {e.target!r}),  # {e.label or ''} → {names[e.target]}")
+            out.append(f"                ({e.id!r}, {e.condition!r}, {e.target!r}),"
+                       f"  # {_comment(e.label or '', 40)} → {names[e.target]}")
         out += [
             "            ],",
             f"            default={repr(default.target) if default else 'None'},"
-            + (f"  # {default.label or '兜底'} → {names[default.target]}" if default else ""),
+            + (f"  # {_comment(default.label or '兜底', 40)} → {names[default.target]}" if default else ""),
             "            deps=deps,",
             "        ),",
-            f"        [{', '.join(target(d) for d in dests)}],",
+            f"        [{', '.join('END' if d == '__end__' else repr(d) for d in dests)}],",
             "    )",
         ]
     out += [
@@ -545,9 +646,13 @@ def test_agent_package_has_no_private_imports():
 
 
 def _render_readme(spec: AgentSpec, spec_hash: str) -> str:
-    rows = "\n".join(f"| `{n.id}` | {n.execution_type.value} | {n.name} | {n.source.step_key or '-'} |" for n in spec.graph.nodes)
+    def cell(text: Any) -> str:
+        return _comment(text, 80).replace("|", "\\|").replace("`", "'")
+
+    rows = "\n".join(f"| `{n.id}` | {n.execution_type.value} | {cell(n.name)} | {cell(n.source.step_key or '-')} |"
+                     for n in spec.graph.nodes)
     refs = ", ".join(f"`{c.secret_ref}`" for c in spec.capabilities if c.secret_ref) or "无"
-    return f"""# {spec.bot.display_name or spec.bot.name}
+    return f"""# {_comment(spec.bot.display_name or spec.bot.name)}
 
 由 agentgenerator {__version__} 根据 `spec.yaml`（revision {spec.revision}，内容哈希 `{spec_hash[:12]}`）生成。
 
@@ -572,13 +677,13 @@ CUSTOM_INIT = '''"""受保护的开发者扩展区：重新生成时不会覆盖
 '''
 
 
-def render_package(spec: AgentSpec) -> dict[str, str]:
+def render_package(spec: AgentSpec, *, allow_write_methods: bool = False) -> dict[str, str]:
     """返回 {相对路径: 文件内容}（不含受保护的 custom/ 初始文件）。"""
     spec_hash = spec.content_hash()
     header = HEADER.format(version=__version__, short=spec_hash[:12])
     files: dict[str, str] = {
         "agent/__init__.py": _render_init(spec, spec_hash),
-        "agent/deps.py": _render_deps(spec),
+        "agent/deps.py": _render_deps(spec, allow_write_methods),
         "agent/state.py": _render_state(spec),
         "agent/graph.py": _render_graph(spec),
         "agent/prompts/__init__.py": _render_prompts(spec),
@@ -596,6 +701,7 @@ def render_package(spec: AgentSpec) -> dict[str, str]:
     files["spec.yaml"] = f"# 生成这份代码的 Spec 快照（revision {spec.revision}）\n" + spec.to_yaml()
     files["README.md"] = _render_readme(spec, spec_hash)
     for path, content in files.items():
+        _check_rel_path(path)
         if path.endswith(".py"):
             try:
                 ast.parse(content)
@@ -604,56 +710,196 @@ def render_package(spec: AgentSpec) -> dict[str, str]:
     return files
 
 
-def compile_spec(spec: AgentSpec, output_root: str | Path = "generated", *, force: bool = False) -> CompileResult:
-    """编译 Spec 到 ``<output_root>/<bot_name>/``。受管文件被手改时拒绝覆盖（除非 force=True）。"""
-    diagnostics = validate_spec(spec)
+class UnsafeOutputPathError(ValueError):
+    """生成 / 删除的文件路径解析后不在目标目录内（路径穿越）。"""
+
+
+def _check_rel_path(rel: str) -> None:
+    parts = Path(rel).parts
+    if (not rel or Path(rel).is_absolute() or ".." in parts or "\\" in rel
+            or any(not part or part.startswith("~") for part in parts)):
+        raise UnsafeOutputPathError(f"不安全的相对路径: {rel!r}")
+
+
+def _inside(base: Path, rel: str) -> Path:
+    """返回 base/rel 的绝对路径，并确认它解析后（含符号链接）仍位于 base 内。"""
+    _check_rel_path(rel)
+    base_resolved = base.resolve()
+    target = (base_resolved / rel).resolve()
+    if target != base_resolved and base_resolved not in target.parents:
+        raise UnsafeOutputPathError(f"路径 {rel!r} 解析后位于目标目录之外: {target}")
+    return target
+
+
+_COMPILE_LOCKS: dict[str, threading.Lock] = {}
+_COMPILE_LOCKS_GUARD = threading.Lock()
+
+
+def _compile_lock(link: Path) -> threading.Lock:
+    with _COMPILE_LOCKS_GUARD:
+        return _COMPILE_LOCKS.setdefault(str(link), threading.Lock())
+
+
+def _managed_changes(out: Path, old_files: dict[str, str]) -> list[str]:
+    modified: list[str] = []
+    for rel, digest in sorted(old_files.items()):
+        try:
+            path = _inside(out, rel)
+        except UnsafeOutputPathError:
+            modified.append(f"{rel} (清单路径不安全)")
+            continue
+        if not path.exists():
+            modified.append(f"{rel} (已删除)")
+        elif _sha(path.read_bytes()) != digest:
+            modified.append(rel)
+    return modified
+
+
+def _publish_link(root: Path, bot_name: str) -> Path:
+    """``<root>/<bot>`` 发布指针（逻辑路径，不解析）。已存在时必须是指向本 Bot 构建目录的符号链接或旧式真实目录。"""
+    root_r = root.resolve()
+    link = root_r / bot_name
+    _check_rel_path(bot_name)
+    if link.is_symlink():
+        target = link.resolve()
+        builds = (root_r / BUILDS_DIR / bot_name).resolve()
+        if builds not in target.parents:
+            raise UnsafeOutputPathError(f"{link} 是指向构建目录之外的符号链接: {target}")
+    elif link.exists() and not link.is_dir():
+        raise UnsafeOutputPathError(f"{link} 已存在且不是目录")
+    return link
+
+
+def _switch_pointer(link: Path, build_dir: Path) -> None:
+    """原子切换发布指针：新建临时符号链接 → os.replace 覆盖旧链接（读者要么看到旧构建，要么看到新构建）。
+
+    旧版本遗留的真实目录（非符号链接）会一次性迁移为构建目录（仅这一次迁移存在极短的切换窗口）。
+    """
+    tmp = link.parent / f".{link.name}.link-{uuid.uuid4().hex[:8]}"
+    os.symlink(os.path.relpath(build_dir, link.parent), tmp, target_is_directory=True)
+    try:
+        if link.exists() and not link.is_symlink():
+            os.replace(link, build_dir.parent / f"legacy-{uuid.uuid4().hex[:8]}")
+        os.replace(tmp, link)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _gc_builds(builds: Path, keep: set[Path]) -> None:
+    """回收旧构建：保留最近 KEEP_BUILDS 个、当前 / 上一个构建，以及替换后未满宽限期的构建。"""
+    now = time.time()
+    entries = sorted((p for p in builds.iterdir() if p.is_dir() and not p.is_symlink()),
+                     key=lambda p: p.stat().st_mtime, reverse=True)
+    for index, path in enumerate(entries):
+        hidden_staging = path.name.startswith(".")
+        if path in keep or (index < KEEP_BUILDS and not hidden_staging):
+            continue
+        if now - path.stat().st_mtime > BUILD_GC_GRACE_S:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def compile_spec(spec: AgentSpec, output_root: str | Path = "generated", *, force: bool = False,
+                 allow_write_methods: bool = False, allowed_hosts: Any = None,
+                 before_publish: Callable[[CompileResult], None] | None = None) -> CompileResult:
+    """编译 Spec 到 ``<output_root>/<bot_name>/``（对外路径不变，内部是指向不可变构建目录的符号链接）。
+
+    - 受管文件被手改时拒绝覆盖（除非 ``force=True``）；``agent/custom/`` 与其他非受管文件始终带入新构建；
+    - 在 ``<output_root>/.builds/<bot>/`` 下完整渲染、校验并写好新构建，再原子切换指针：
+      并发读者永远看不到目录消失或写了一半的产物；失败时指针保持原样；
+    - 任何文件路径解析后都必须位于目标目录内（防路径穿越）。
+    """
+    diagnostics = validate_spec(spec, allow_write_methods=allow_write_methods, allowed_hosts=allowed_hosts)
     if any(d.level == "error" for d in diagnostics):
         raise SpecValidationError(diagnostics)
 
-    out = Path(output_root) / spec.bot.name
-    manifest_path = out / MANIFEST_NAME
-    old_files: dict[str, str] = {}
-    modified: list[str] = []
-    if manifest_path.exists():
-        old_files = json.loads(manifest_path.read_text(encoding="utf-8")).get("files", {})
-        for rel, digest in sorted(old_files.items()):
-            path = out / rel
-            if not path.exists():
-                modified.append(f"{rel} (已删除)")
-            elif _sha(path.read_bytes()) != digest:
-                modified.append(rel)
-    elif (out / "agent").exists():
-        modified = ["agent/ (目录已存在但没有受管清单)"]
-    if modified and not force:
-        raise ManagedFilesModifiedError(modified, out)
+    root = Path(output_root)
+    root.mkdir(parents=True, exist_ok=True)
+    link = _publish_link(root, spec.bot.name)
+    files = render_package(spec, allow_write_methods=allow_write_methods)  # 先在内存里渲染 + 语法校验
 
-    files = render_package(spec)
-    result = CompileResult(bot_name=spec.bot.name, output_dir=out, agent_dir=out / "agent",
-                           spec_hash=spec.content_hash(), forced_overwrites=modified if force else [])
-    for rel in sorted(set(old_files) - set(files)):
-        stale = out / rel
-        if stale.exists() and not rel.startswith(PROTECTED_PREFIX):
-            stale.unlink()
-            result.removed_stale.append(rel)
-    for rel, content in files.items():
-        path = out / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
-        result.written.append(rel)
-    custom = out / "agent" / "custom" / "__init__.py"
-    if custom.exists():
-        result.protected_kept.append("agent/custom/__init__.py")
-    else:
-        custom.parent.mkdir(parents=True, exist_ok=True)
-        custom.write_text(CUSTOM_INIT, encoding="utf-8")
-    manifest = {
-        "generator": "agentgenerator",
-        "generator_version": __version__,
-        "bot_name": spec.bot.name,
-        "spec_revision": spec.revision,
-        "spec_hash": result.spec_hash,
-        "protected": [PROTECTED_PREFIX],
-        "files": {rel: _sha(content) for rel, content in sorted(files.items())},
-    }
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    with _compile_lock(link):
+        current = link.resolve() if link.exists() else None
+        manifest_path = link / MANIFEST_NAME
+        old_files: dict[str, str] = {}
+        modified: list[str] = []
+        if manifest_path.exists():
+            old_files = json.loads(manifest_path.read_text(encoding="utf-8")).get("files", {})
+            modified = _managed_changes(link, old_files)
+        elif (link / "agent").exists():
+            modified = ["agent/ (目录已存在但没有受管清单)"]
+        if modified and not force:
+            raise ManagedFilesModifiedError(modified, link)
+
+        result = CompileResult(bot_name=spec.bot.name, output_dir=link, agent_dir=link / "agent",
+                               spec_hash=spec.content_hash(), forced_overwrites=modified if force else [])
+        builds = link.parent / BUILDS_DIR / spec.bot.name
+        builds.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=builds))
+        build_dir: Path | None = None
+        try:
+            if current is not None:  # 带入非受管文件（custom/、开发者自建的测试等），去掉旧的受管文件
+                shutil.copytree(current, staging, dirs_exist_ok=True, symlinks=True,
+                                ignore=shutil.ignore_patterns("__pycache__"))
+                for rel in sorted(old_files):
+                    try:
+                        stale = _inside(staging, rel)
+                    except UnsafeOutputPathError:
+                        continue
+                    if rel.startswith(PROTECTED_PREFIX) or not stale.is_file():
+                        continue
+                    stale.unlink()
+                    if rel not in files:
+                        result.removed_stale.append(rel)
+            for rel, content in files.items():
+                path = _inside(staging, rel)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+                result.written.append(rel)
+            custom = _inside(staging, "agent/custom/__init__.py")
+            if custom.exists():
+                result.protected_kept.append("agent/custom/__init__.py")
+            else:
+                custom.parent.mkdir(parents=True, exist_ok=True)
+                custom.write_text(CUSTOM_INIT, encoding="utf-8")
+            manifest = {
+                "generator": "agentgenerator",
+                "generator_version": __version__,
+                "bot_name": spec.bot.name,
+                "spec_revision": spec.revision,
+                "spec_hash": result.spec_hash,
+                "protected": [PROTECTED_PREFIX],
+                "files": {rel: _sha(content) for rel, content in sorted(files.items())},
+            }
+            (staging / MANIFEST_NAME).write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+            build_dir = builds / f"{time.strftime('%Y%m%dT%H%M%S')}-{result.spec_hash[:8]}-{uuid.uuid4().hex[:6]}"
+            os.replace(staging, build_dir)          # 构建目录就位（此后不可变，但对读者尚不可见）
+            result.build_dir = build_dir
+            if before_publish is not None:          # 单一提交点：先让调用方落盘版本库，失败则直接清理未发布目录
+                before_publish(result)
+            _switch_pointer(link, build_dir)        # 原子切换发布指针：读者只会看到版本已落盘的完整构建
+        except BaseException:
+            if build_dir is not None and build_dir.exists() and (not link.exists() or link.resolve() != build_dir.resolve()):
+                shutil.rmtree(build_dir, ignore_errors=True)
+            raise
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
+        previous = current
+        if previous is not None and previous.parent != builds.resolve():  # 旧式真实目录已迁移进 builds/
+            previous = next((p for p in builds.iterdir() if p.name.startswith("legacy-")), None)
+        result.build_dir, result.previous_build = build_dir, previous
+        _gc_builds(builds, keep={p for p in (build_dir, previous) if p is not None})
     return result
+
+
+def rollback_publish(result: CompileResult) -> None:
+    """撤销一次发布（两阶段提交的回滚分支）：指针原子切回发布前的构建（首次发布则移除指针），再删除本次构建。"""
+    link = result.output_dir
+    with _compile_lock(link):
+        if result.previous_build is not None and result.previous_build.exists():
+            _switch_pointer(link, result.previous_build)
+        elif link.is_symlink():
+            link.unlink()
+        if result.build_dir is not None:
+            shutil.rmtree(result.build_dir, ignore_errors=True)

@@ -20,10 +20,22 @@ IR_VERSION = "1.0"
 # ---------------------------------------------------------------------------
 # 上游原生 JSON（宽进：未知字段全部保留）
 # ---------------------------------------------------------------------------
+def _num_to_str(value: Any) -> Any:
+    """上游偶尔用数字作 ID / 端口：统一转成字符串（bool 不算数字）。"""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    return value
+
+
 class RawEndpoint(BaseModel):
     model_config = ConfigDict(extra="allow")
     cell: str
     port: str | None = None
+
+    @field_validator("cell", "port", mode="before")
+    @classmethod
+    def _coerce(cls, value: Any) -> Any:
+        return _num_to_str(value)
 
 
 class RawEdge(BaseModel):
@@ -33,12 +45,10 @@ class RawEdge(BaseModel):
     target: RawEndpoint | str
     label: str | None = None
 
-    @field_validator("source", "target", mode="before")
+    @field_validator("id", "source", "target", mode="before")
     @classmethod
     def _endpoint(cls, value: Any) -> Any:
-        if isinstance(value, (int, float)):
-            return str(value)
-        return value
+        return _num_to_str(value)
 
     def source_cell(self) -> str:
         return self.source if isinstance(self.source, str) else self.source.cell
@@ -84,7 +94,7 @@ class RawNode(BaseModel):
     @field_validator("id", mode="before")
     @classmethod
     def _id(cls, value: Any) -> Any:
-        return str(value) if isinstance(value, (int, float)) else value
+        return _num_to_str(value)
 
     @field_validator("properties", mode="before")
     @classmethod
@@ -104,6 +114,11 @@ class RawWorkflow(BaseModel):
     canvas_revision: int | None = None
     nodes: list[Any]
     edges: list[Any] | None = None
+
+    @field_validator("workflow_id", mode="before")
+    @classmethod
+    def _workflow_id(cls, value: Any) -> Any:
+        return _num_to_str(value)
 
     @field_validator("edges", mode="before")
     @classmethod

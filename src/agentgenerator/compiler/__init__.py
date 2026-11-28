@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["compile_spec", "CompileResult", "ManagedFilesModifiedError", "SpecValidationError"]
+__all__ = ["compile_spec", "CompileResult", "ManagedFilesModifiedError", "SpecValidationError", "UnsafeOutputPathError"]
 
 
 def __getattr__(name: str) -> Any:  # 延迟导入，避免与 models.spec 循环依赖

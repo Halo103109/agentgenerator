@@ -9,12 +9,14 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Collection, Mapping
+from urllib.parse import quote
 
 import httpx
 import yaml
 
 from agentgenerator.models.spec import Capability, CapabilityOperation
+from agentgenerator.netpolicy import OutboundPolicyError, check_url_allowed, host_of
 
 HTTP_METHODS = ("get", "post", "put", "patch", "delete", "head", "options")
 
@@ -147,20 +149,30 @@ def parse_openapi(doc: Mapping[str, Any]) -> OpenAPIDoc:
 
 
 def load_openapi(source: str | Path | Mapping[str, Any], *, client: httpx.Client | None = None,
-                 timeout: float = 10.0) -> OpenAPIDoc:
+                 timeout: float = 10.0, allowed_hosts: Collection[str] | None = None,
+                 allow_local_files: bool = True) -> OpenAPIDoc:
+    """读取 OpenAPI 文档。
+
+    平台接口（不可信输入）调用时必须传 ``allow_local_files=False`` 与 ``allowed_hosts``：
+    只允许 http(s) 且主机在白名单内，禁止读取服务器本地文件；任何情况下都不跟随重定向。
+    """
     if isinstance(source, Mapping):
         return parse_openapi(source)
-    text = str(source)
-    if text.startswith(("http://", "https://")):
+    text = str(source).strip()
+    if host_of(text) is not None:
+        if allowed_hosts is not None:
+            check_url_allowed(text, allowed_hosts)
         own = client is None
         http = client or httpx.Client(timeout=timeout)
         try:
-            response = http.get(text)
+            response = http.get(text, follow_redirects=False)
             response.raise_for_status()
             return parse_openapi(response.json())
         finally:
             if own:
                 http.close()
+    if not allow_local_files:
+        raise OutboundPolicyError(f"只允许从 http(s) 地址读取 OpenAPI 文档，拒绝本地路径 / 其他协议: {text!r}")
     raw = Path(text).read_text(encoding="utf-8")
     data = json.loads(raw) if text.endswith(".json") else yaml.safe_load(raw)
     return parse_openapi(data)
@@ -206,7 +218,7 @@ class OpenAPIClient:
                     raise ValueError(f"缺少必填参数 {p.name}")
                 continue
             if p.location == "path":
-                path = path.replace("{" + p.name + "}", httpx.URL(str(params[p.name])).path or str(params[p.name]))
+                path = path.replace("{" + p.name + "}", quote(str(params[p.name]), safe=""))
             elif p.location == "query":
                 query[p.name] = params[p.name]
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}

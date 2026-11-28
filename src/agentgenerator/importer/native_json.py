@@ -1,6 +1,7 @@
 """上游原生流程图 JSON 导入器（主路径）：宽进严出，绝不回写上游文件。"""
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import re
@@ -9,8 +10,6 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
-
-import ast
 
 from agentgenerator.compiler.runtime_lib.expr import ExprError, compile_expr
 from agentgenerator.models.diagnostics import Diagnostic
@@ -30,7 +29,14 @@ from agentgenerator.models.ir import (
     WorkflowIR,
 )
 
-__all__ = ["WorkflowImportError", "import_workflow_json", "classify_selected_object", "OUTCOME_VOCAB"]
+__all__ = [
+    "WorkflowImportError",
+    "import_workflow_json",
+    "classify_selected_object",
+    "canonical_source_hash",
+    "suggest_spec_node_id",
+    "OUTCOME_VOCAB",
+]
 
 CUSTOM_OBJECT_MARKERS = {"自定义", "custom"}
 ENTRY_KINDS = {"start", "entry", "begin", "开始"}
@@ -135,29 +141,41 @@ def _outcome_of(text: str | None) -> str | None:
     return None
 
 
+def canonical_source_hash(data: Any) -> str:
+    """源 JSON 的规范化 SHA-256：键排序、紧凑分隔符、UTF-8（不转义中文）。
+
+    无论经文件、JSON 文本、bytes 还是 API dict 导入同一份 JSON，哈希都一致（不受缩进 / 键顺序 / BOM 影响）。
+    """
+    canonical = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def _load(source: Any) -> tuple[Any, str, str | None]:
-    """返回 (解析后的数据, SHA-256, 源路径)。"""
+    """返回 (解析后的数据, 规范化 SHA-256, 源路径)。"""
     path: str | None = None
     if isinstance(source, dict):
-        raw = json.dumps(source, ensure_ascii=False, sort_keys=True).encode("utf-8")
-        return source, hashlib.sha256(raw).hexdigest(), None
-    if isinstance(source, Path) or (isinstance(source, str) and not source.lstrip().startswith(("{", "["))):
-        path = str(source)
-        try:
-            raw = Path(source).read_bytes()
-        except OSError as exc:
-            raise WorkflowImportError(f"无法读取文件: {exc}") from None
-    elif isinstance(source, str):
-        raw = source.encode("utf-8")
-    elif isinstance(source, (bytes, bytearray)):
-        raw = bytes(source)
+        data: Any = source
     else:
-        raise WorkflowImportError(f"不支持的输入类型: {type(source).__name__}")
-    digest = hashlib.sha256(raw).hexdigest()
+        if isinstance(source, Path) or (isinstance(source, str) and not source.lstrip().startswith(("{", "["))):
+            path = str(source)
+            try:
+                raw = Path(source).read_bytes()
+            except OSError as exc:
+                raise WorkflowImportError(f"无法读取文件: {exc}") from None
+        elif isinstance(source, str):
+            raw = source.encode("utf-8")
+        elif isinstance(source, (bytes, bytearray)):
+            raw = bytes(source)
+        else:
+            raise WorkflowImportError(f"不支持的输入类型: {type(source).__name__}")
+        try:
+            data = json.loads(raw.decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise WorkflowImportError(f"不是合法的 JSON: {exc}") from None
     try:
-        data = json.loads(raw.decode("utf-8-sig"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise WorkflowImportError(f"不是合法的 JSON: {exc}") from None
+        digest = canonical_source_hash(data)
+    except (TypeError, ValueError) as exc:
+        raise WorkflowImportError(f"无法规范化 JSON（含不可序列化的值）: {exc}") from None
     return data, digest, path
 
 
@@ -374,6 +392,22 @@ def import_workflow_json(source: str | Path | bytes | dict) -> WorkflowIR:
     )
 
 
+_ASCII_STEP_KEY = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def _short_hash(text: str, length: int = 8) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:length]
+
+
 def suggest_spec_node_id(step_key: str | None, node_id: str) -> str:
-    base = step_key or node_id[:8]
-    return "n_" + re.sub(r"[^0-9a-zA-Z_]", "_", base).lower()
+    """确定性的 Spec 节点 ID（只取决于该节点自身，不依赖导入顺序）。
+
+    - step_key 是纯 ASCII 标识符字符（如 ``cpic_s1``）：``n_<step_key 小写>``；
+    - step_key 为空或含中文等非 ASCII 字符：``n_[ASCII 片段_]<节点 UUID 的 8 位短哈希>``，
+      不再生成 ``n_____`` 这类不可读且易冲突的 ID。
+    """
+    key = (step_key or "").strip()
+    if key and _ASCII_STEP_KEY.match(key):
+        return "n_" + key.lower()
+    slug = re.sub(r"_+", "_", re.sub(r"[^0-9a-z_]", "_", key.lower())).strip("_")
+    return "n_" + (f"{slug}_" if slug else "") + _short_hash(node_id)

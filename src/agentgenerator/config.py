@@ -25,8 +25,27 @@ class Settings(BaseSettings):
     spec_store_dir: Path = Path(".agentgenerator/specs")
     cpic_api_base_url: str = "http://127.0.0.1:8900"
 
+    # 平台服务（python -m agentgenerator.api）：默认只监听本机回环
+    api_host: str = "127.0.0.1"
+    api_port: int = 8800
+    api_token: SecretStr = SecretStr("")
+    """非空时所有 /api/*（/api/health 除外）要求 ``Authorization: Bearer <token>``。"""
+
+    # 出站安全边界
+    outbound_allowed_hosts: str = "127.0.0.1,localhost"
+    """平台允许访问的业务系统主机（逗号分隔）：OpenAPI 文档地址、能力 base_url、携带凭证的接口调用都必须命中。"""
+    allow_write_methods: bool = False
+    """M1/M2 只允许只读接口（GET / HEAD）；M3 写操作上线时再开启。"""
+    secret_origins: dict[str, list[str]] = {}
+    """凭证绑定的目标 origin，JSON：``{"CPIC_API_TOKEN": ["http://127.0.0.1:8900"]}``。
+    为空时托管运行时从 endpoints 推导（有歧义则拒绝启动）。"""
+
     def llm_configured(self) -> bool:
         return bool(self.llm_base_url and self.llm_model and self.llm_api_key.get_secret_value())
+
+    def allowed_hosts(self) -> frozenset[str]:
+        from agentgenerator.netpolicy import parse_hosts
+        return parse_hosts(self.outbound_allowed_hosts)
 
 
 @lru_cache(maxsize=1)

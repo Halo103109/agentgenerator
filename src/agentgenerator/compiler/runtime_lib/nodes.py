@@ -16,7 +16,7 @@ from langgraph.graph import END
 from langgraph.types import interrupt
 
 from .expr import ExprError, compile_expr, evaluate
-from .http import call_operation
+from .http import call_operation, default_allowed_hosts, url_origin
 from .redact import redact_text
 from .trace import emit, traced
 
@@ -30,9 +30,39 @@ __all__ = [
     "coerce_value",
     "extract_json_object",
     "payload_hash",
+    "outbound_policy",
+    "RouteEvaluationError",
 ]
 
-NodeFn = Callable[[dict], dict]
+
+class RouteEvaluationError(RuntimeError):
+    """决策边条件求值失败（缺字段、类型错误、除零……）。Fail-Closed：中断运行，绝不滑进兜底边。"""
+
+    def __init__(self, node_id: str, edge_id: str, condition: str, reason: str):
+        self.node_id, self.edge_id, self.condition, self.reason = node_id, edge_id, condition, reason
+        self.details = {"error": "route_evaluation_failed", "node_id": node_id, "edge_id": edge_id,
+                        "condition": condition, "reason": reason}
+        super().__init__(f"节点 {node_id} 的决策边 {edge_id} 条件 `{condition}` 求值失败: {reason}")
+
+
+def outbound_policy(deps: Any, capability: Mapping[str, Any]) -> tuple[frozenset[str], bool, frozenset[str]]:
+    """(出站主机白名单, 是否允许写方法, 本能力凭证可发往的 origin 集合)。
+
+    deps 未提供相应方法时退回默认值：主机 = 本地回环 + 能力地址 + endpoints；
+    凭证 origin = 该能力自身的地址（Spec 默认地址 + endpoints 覆盖）。
+    """
+    endpoints = getattr(deps, "endpoints", None) or {}
+    hosts_fn = getattr(deps, "outbound_hosts", None)
+    hosts = hosts_fn() if callable(hosts_fn) else None
+    if hosts is None:
+        hosts = default_allowed_hosts([capability.get("base_url") or "", *endpoints.values()])
+    origins_fn = getattr(deps, "credential_origins", None)
+    if callable(origins_fn):
+        origins = origins_fn(capability.get("id"), capability.get("secret_ref"))
+    else:
+        urls = [capability.get("base_url") or "", endpoints.get(capability.get("id"), "")]
+        origins = {o for o in (url_origin(u) for u in urls) if o}
+    return frozenset(hosts), bool(getattr(deps, "allow_write_methods", False)), frozenset(origins)
 
 
 # ---------------------------------------------------------------------------
@@ -55,8 +85,9 @@ def make_rule_node(node_id: str, assignments: Sequence[tuple[str, str]], deps: A
                 emit(deps, "rule_error", node=node_id, field=field, error=str(exc))
             scope[field] = value
             updates[field] = value
-        if assignments:
-            emit(deps, "rule_eval", node=node_id, assigned={k: updates[k] for k, _ in assignments})
+        if assignments:  # 只记录字段名，不记录赋值明文（可能含保单 / 医疗等敏感信息）
+            emit(deps, "rule_eval", node=node_id, assigned_fields=list(dict.fromkeys(k for k, _ in assignments)),
+                 failed_fields=[e["field"] for e in errors])
         if errors:
             updates["errors"] = errors
         return updates
@@ -101,6 +132,7 @@ def make_api_node(
         if missing:
             outcome, status, elapsed, error, body = "error", None, 0.0, f"缺少必填参数: {missing}", None
         else:
+            allowed_hosts, allow_write, credential_origins = outbound_policy(deps, capability)
             result = call_operation(
                 deps.get_http_client(),
                 method=operation["method"],
@@ -110,6 +142,9 @@ def make_api_node(
                 query_params=qp,
                 headers=headers,
                 timeout=timeout_s,
+                allowed_hosts=allowed_hosts,
+                allow_write=allow_write,
+                credential_origins=credential_origins,
             )
             outcome, status, elapsed, error, body = (
                 result.outcome, result.status_code, result.elapsed_ms, result.error, result.body)
@@ -275,15 +310,33 @@ def payload_hash(payload: Any) -> str:
 
 
 def _normalize_decision(decision: Any, expected_hash: str) -> tuple[bool, str]:
-    if isinstance(decision, Mapping):
-        approved = bool(decision.get("approved", False))
-        given = decision.get("payload_hash")
-        if approved and given and given != expected_hash:
-            return False, "payload_changed"
-        return approved, str(decision.get("comment", "") or "")
-    if isinstance(decision, str):
-        return decision.strip().lower() in {"approve", "approved", "yes", "y", "ok", "同意", "确认", "通过"}, ""
-    return bool(decision), ""
+    """严格解析人工确认结果，返回 (是否通过, 说明)。
+
+    只有 ``{"approved": True, "payload_hash": <与待确认载荷一致>}`` 才算通过：
+    - ``approved`` 必须是布尔 True（``"false"`` / ``"yes"`` / 1 等一律不算）；
+    - ``payload_hash`` 必须提供且与本次待确认载荷一致（确认绑定具体内容，内容变了须重新确认）；
+    - 非字典形式（裸 True / "同意"）无法携带载荷哈希，一律不通过。
+    说明为 ``""`` / 审批意见表示正常；``payload_hash_missing`` / ``payload_changed`` / ``invalid_decision`` 表示被拒。
+    """
+    if not isinstance(decision, Mapping):
+        return False, "invalid_decision"
+    approved = decision.get("approved", False)
+    comment = str(decision.get("comment", "") or "")
+    if approved is not True:
+        return False, ("invalid_decision" if not isinstance(approved, bool) else comment)
+    given = decision.get("payload_hash")
+    if not isinstance(given, str) or not given:
+        return False, "payload_hash_missing"
+    if given != expected_hash:
+        return False, "payload_changed"
+    return True, comment
+
+
+_DECISION_ERRORS = {
+    "invalid_decision": "确认结果格式不合法：必须是 {\"approved\": true/false, \"payload_hash\": ...}，视为未通过",
+    "payload_hash_missing": "确认结果缺少 payload_hash（确认必须绑定待确认载荷），视为未通过",
+    "payload_changed": "确认内容与待确认载荷不一致，视为未通过",
+}
 
 
 def make_human_node(
@@ -301,10 +354,11 @@ def make_human_node(
         hook = getattr(deps, "confirm_hook", None)
         decision = hook(request) if hook is not None else interrupt(request)
         approved, note = _normalize_decision(decision, digest)
-        emit(deps, "human_decision", node=node_id, approved=approved, note=note)
+        rejected_reason = note if note in _DECISION_ERRORS else None
+        emit(deps, "human_decision", node=node_id, approved=approved, rejected_reason=rejected_reason)
         updates: dict[str, Any] = {decision_field: approved}
-        if note == "payload_changed":
-            updates["errors"] = [{"node": node_id, "error": "确认内容与待确认载荷不一致，视为未通过"}]
+        if rejected_reason:
+            updates["errors"] = [{"node": node_id, "error": _DECISION_ERRORS[rejected_reason]}]
         return updates
 
     return traced(node_id, "human", deps, run)
@@ -319,7 +373,11 @@ def make_decision_router(
     default: str | None,
     deps: Any,
 ) -> Callable[[dict], str]:
-    """branches: [(edge_id, condition, target)]，按顺序求值，首个为真者胜出；都不满足走 default。"""
+    """branches: [(edge_id, condition, target)]，按顺序求值，首个为真者胜出。
+
+    Fail-Closed：任一条件求值出错（缺字段与数字比较、类型错误、除零……）立即发出 ``route_error`` 事件并抛出
+    :class:`RouteEvaluationError` 中断运行；只有全部条件都正常求值且都为假时才走 default。
+    """
     for _, condition, _ in branches:
         compile_expr(condition)
 
@@ -330,7 +388,7 @@ def make_decision_router(
                 matched = bool(evaluate(condition, scope))
             except ExprError as exc:
                 emit(deps, "route_error", from_node=node_id, edge=edge_id, condition=condition, error=str(exc))
-                continue
+                raise RouteEvaluationError(node_id, edge_id, condition, str(exc)) from None
             if matched:
                 emit(deps, "route", from_node=node_id, to=target, edge=edge_id,
                      edge_kind="decision", condition=condition)

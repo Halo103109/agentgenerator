@@ -17,7 +17,9 @@
 """
 from __future__ import annotations
 
+import hashlib
 import re
+from collections import Counter
 from typing import Any, Mapping
 
 from agentgenerator.compiler.runtime_lib.expr import ExprError, referenced_names
@@ -43,7 +45,17 @@ from agentgenerator.models.spec import (
 )
 from agentgenerator.openapi_client import OpenAPIDoc
 
-__all__ = ["ir_to_spec", "ir_to_spec_with_diagnostics"]
+__all__ = ["ir_to_spec", "ir_to_spec_with_diagnostics", "import_error_summaries"]
+
+
+def import_error_summaries(ir: WorkflowIR) -> list[str]:
+    """IR 中 error 级诊断的稳定文字摘要（写入 Spec.source_snapshot.import_errors）。"""
+    out = []
+    for d in ir.diagnostics:
+        if d.level == "error":
+            where = d.node_id or d.edge_id
+            out.append(f"{d.code}" + (f"@{where}" if where else "") + f": {d.message}")
+    return out
 
 API_PROPERTY_KEYS = ("接口名称", "operation_id", "operationId")
 
@@ -113,11 +125,47 @@ def _default_config(node: IRNode, spec_id: str, et: ExecutionType, caps: list[Ca
                              result_field=f"{spec_id}_result")}
 
 
+def _short_hash(text: str, length: int = 6) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:length]
+
+
+def _spec_node_ids(ir: WorkflowIR) -> dict[str, str]:
+    """IR 节点 UUID → Spec 节点 ID。确定性：同一节点永远得到同一个 ID，与节点在文件中的顺序无关。
+
+    多个节点的建议 ID 相同（如 step_key 重复或仅大小写不同）时，所有冲突节点统一追加自身 UUID 的短哈希。
+    """
+    base = {n.id: suggest_spec_node_id(n.step_key, n.id) for n in ir.nodes}
+    counts = Counter(base.values())
+    return {nid: (b if counts[b] == 1 else f"{b}_{_short_hash(nid)}") for nid, b in base.items()}
+
+
+def _spec_edge_ids(ir: WorkflowIR, id_map: Mapping[str, str]) -> dict[str, str]:
+    """IR 边 → Spec 边 ID：``e_<源>__<目标>``；同一对节点间有多条边时按结果类型 / 兜底 / 上游边 ID 短哈希区分。"""
+    base = {e.id: f"e_{id_map[e.source][2:]}__{id_map[e.target][2:]}" for e in ir.edges}
+    counts = Counter(base.values())
+    out: dict[str, str] = {}
+    for e in ir.edges:
+        b = base[e.id]
+        if counts[b] == 1:
+            out[e.id] = b
+            continue
+        group = [x for x in ir.edges if base[x.id] == b]
+        outcomes = [x.outcome_hint for x in group]
+        if e.outcome_hint and outcomes.count(e.outcome_hint) == 1:
+            out[e.id] = f"{b}_{e.outcome_hint}"
+        else:
+            out[e.id] = f"{b}_{_short_hash(e.id)}"
+    return out
+
+
 def ir_to_spec_with_diagnostics(ir: WorkflowIR, assembly: Mapping[str, Any] | None = None, *,
-                                openapi_docs: Mapping[str, OpenAPIDoc] | None = None
+                                openapi_docs: Mapping[str, OpenAPIDoc] | None = None,
+                                allow_write_methods: bool = False, allowed_hosts: Any = None,
                                 ) -> tuple[AgentSpec, list[Diagnostic]]:
+    """返回 (Spec, 诊断)。诊断 = 上游导入的 error 级诊断（结构错误不能被静默吞掉）+ 转换诊断 + Spec 校验。"""
     assembly = assembly or {}
-    diags: list[Diagnostic] = []
+    diags: list[Diagnostic] = [d.model_copy() for d in ir.diagnostics if d.level == "error"]
+    import_errors = import_error_summaries(ir)
 
     def diag(level: str, code: str, message: str, node: str | None = None, edge: str | None = None) -> None:
         diags.append(Diagnostic(level=level, code=code, message=message, node_id=node, edge_id=edge))  # type: ignore[arg-type]
@@ -127,15 +175,10 @@ def ir_to_spec_with_diagnostics(ir: WorkflowIR, assembly: Mapping[str, Any] | No
     edge_over: Mapping[str, Any] = assembly.get("edges") or {}
 
     # ---- 节点 -------------------------------------------------------------
-    id_map: dict[str, str] = {}
-    used: set[str] = set()
+    id_map = _spec_node_ids(ir)
     nodes: list[SpecNode] = []
     for node in ir.nodes:
-        spec_id = suggest_spec_node_id(node.step_key, node.id)
-        while spec_id in used:
-            spec_id += "_x"
-        used.add(spec_id)
-        id_map[node.id] = spec_id
+        spec_id = id_map[node.id]
         over = dict(node_over.get(node.step_key or "") or node_over.get(node.id) or {})
         et = ExecutionType(over.get("execution_type") or node.execution.type)
         configs: dict[str, Any] = {}
@@ -152,22 +195,17 @@ def ir_to_spec_with_diagnostics(ir: WorkflowIR, assembly: Mapping[str, Any] | No
                                  business_type=node.business_type, kind=node.structural_role.kind,
                                  role=node.structural_role.role, ontology_status=node.ontology.status.value,
                                  x=node.position.x if node.position else None,
-                                 y=node.position.y if node.position else None, color=node.color),
+                                 y=node.position.y if node.position else None, color=node.color,
+                                 class_id=node.ontology.class_id, class_label=node.ontology.class_label),
             **configs,
         }))
 
     # ---- 边 ---------------------------------------------------------------
     step_of = {n.id: (n.step_key or n.id) for n in ir.nodes}
     edges: list[SpecEdge] = []
-    used_edge_ids: set[str] = set()
+    edge_ids = _spec_edge_ids(ir, id_map)
     for e in ir.edges:
-        edge_id = f"e_{id_map[e.source][2:]}__{id_map[e.target][2:]}"
-        if edge_id in used_edge_ids and e.outcome_hint:
-            edge_id += f"_{e.outcome_hint}"
-        base, n = edge_id, 2
-        while edge_id in used_edge_ids:
-            edge_id, n = f"{base}_{n}", n + 1
-        used_edge_ids.add(edge_id)
+        edge_id = edge_ids[e.id]
         over = dict(edge_over.get(e.id) or edge_over.get(f"{step_of[e.source]}->{step_of[e.target]}") or {})
         kind = EdgeKind(over.get("kind") or e.kind_hint)
         edge = SpecEdge(
@@ -180,9 +218,14 @@ def ir_to_spec_with_diagnostics(ir: WorkflowIR, assembly: Mapping[str, Any] | No
         edges.append(edge)
 
     entry_key = assembly.get("entry")
-    entry_ir = next((n.id for n in ir.nodes if entry_key and n.step_key == entry_key), None)
-    entry_ir = entry_ir or (ir.entry_node_ids[0] if ir.entry_node_ids else (ir.nodes[0].id if ir.nodes else ""))
-    graph = GraphSpec(entry=id_map.get(entry_ir, ""), nodes=nodes, edges=edges)
+    entry_ir: str | None = None
+    if entry_key:
+        entry_ir = next((n.id for n in ir.nodes if entry_key in (n.step_key, n.id, id_map[n.id])), None)
+        if entry_ir is None:
+            diag("error", "entry_not_found", f"装配单指定的入口「{entry_key}」不是任何节点的 step_key / UUID / Spec ID")
+    if entry_ir is None and not entry_key:
+        entry_ir = ir.entry_node_ids[0] if ir.entry_node_ids else (ir.nodes[0].id if ir.nodes else None)
+    graph = GraphSpec(entry=id_map.get(entry_ir or "", ""), nodes=nodes, edges=edges)
 
     # ---- 按需投影 State 字段 -----------------------------------------------
     referenced: list[str] = []
@@ -233,9 +276,12 @@ def ir_to_spec_with_diagnostics(ir: WorkflowIR, assembly: Mapping[str, Any] | No
         bot=_bot_profile(ir, assembly),
         source_snapshot=SourceSnapshot(workflow_id=ir.workflow_id, workflow_name=ir.name,
                                        canvas_revision=ir.canvas_revision, source_hash=ir.source_hash,
-                                       ir_version=ir.ir_version),
+                                       ir_version=ir.ir_version, import_errors=import_errors),
         state_fields=state_fields,
         graph=graph,
         capabilities=caps,
     )
-    return spec, diags + validate_spec(spec)
+    # import_errors 已逐条出现在 diags 开头（保留原始 code / 位置），这里去掉 validate_spec 的重复项
+    checks = [d for d in validate_spec(spec, allow_write_methods=allow_write_methods, allowed_hosts=allowed_hosts)
+              if d.code != "source_import_error"]
+    return spec, diags + checks

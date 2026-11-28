@@ -151,5 +151,6 @@ def test_vertical_slice_over_real_http(tmp_path, cpic_assembly, live_cpic_server
                        endpoints={"cpic_core": live_cpic_server}) as rt:
         first = rt.run(BOT, "ACCIDENT_IN_WAIT", thread_id="tcp")
         assert first.status == "interrupted" and first.state["estimated_payout"] == 12000.0
-        final = rt.resume(BOT, "tcp", "同意")
+        (req,) = first.interrupts  # 确认必须绑定中断返回的 payload_hash
+        final = rt.resume(BOT, "tcp", {"approved": True, "payload_hash": req["payload_hash"]})
     assert final.status == "completed" and final.state["human_approved"] is True

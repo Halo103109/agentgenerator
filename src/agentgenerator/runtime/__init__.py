@@ -1,3 +1,25 @@
-from .host import HostedRuntime, RedactingFilter, RunResult, TraceCollector, load_agent_package
+from .host import (
+    AgentRunError,
+    HostedRuntime,
+    InvalidRunInputError,
+    NoPendingInterruptError,
+    RedactingFilter,
+    RunResult,
+    RuntimeHostError,
+    SpecVersionMismatchError,
+    TraceCollector,
+    load_agent_package,
+)
 
-__all__ = ["HostedRuntime", "RedactingFilter", "RunResult", "TraceCollector", "load_agent_package"]
+__all__ = [
+    "AgentRunError",
+    "HostedRuntime",
+    "InvalidRunInputError",
+    "NoPendingInterruptError",
+    "RedactingFilter",
+    "RunResult",
+    "RuntimeHostError",
+    "SpecVersionMismatchError",
+    "TraceCollector",
+    "load_agent_package",
+]

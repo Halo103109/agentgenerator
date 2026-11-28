@@ -1,12 +1,16 @@
 """原生 JSON 导入器：两份用户真实样例 + 太平洋理赔多节点样例 + 边界容错。"""
 from __future__ import annotations
 
-import hashlib
 import json
 
 import pytest
 
-from agentgenerator.importer import WorkflowImportError, classify_selected_object, import_workflow_json
+from agentgenerator.importer import (
+    WorkflowImportError,
+    canonical_source_hash,
+    classify_selected_object,
+    import_workflow_json,
+)
 from agentgenerator.models.ir import EdgeKind, ExecutionType, OntologyStatus
 
 from conftest import CPIC_WORKFLOW, SAMPLE1, SAMPLE2
@@ -23,7 +27,7 @@ def test_sample1_single_node_policy():
     ir = import_workflow_json(SAMPLE1)
     assert ir.workflow_id == "cd2797526de1458bab26079732b109c8"
     assert ir.name == "太平洋终身健康险医疗保险保单（1）"
-    assert ir.source_hash == hashlib.sha256(SAMPLE1.read_bytes()).hexdigest()
+    assert ir.source_hash == canonical_source_hash(json.loads(SAMPLE1.read_text(encoding="utf-8")))
     assert ir.canvas_revision is None and ir.created_at is None  # 空字符串 / 缺失均容错
     assert ir.edges == []
     (node,) = ir.nodes
@@ -200,9 +204,21 @@ def test_fatal_inputs_raise_structured_error(payload):
 def test_import_from_text_bytes_and_dict_are_consistent():
     text = SAMPLE2.read_text(encoding="utf-8")
     a, b = import_workflow_json(text), import_workflow_json(text.encode("utf-8"))
-    assert a.source_hash == b.source_hash == hashlib.sha256(SAMPLE2.read_bytes()).hexdigest()
-    c = import_workflow_json(json.loads(text))
+    c, d = import_workflow_json(json.loads(text)), import_workflow_json(SAMPLE2)
+    # 文件 / 文本 / bytes / API dict 四种入口：同一份 JSON 得到同一个规范化哈希
+    assert a.source_hash == b.source_hash == c.source_hash == d.source_hash
+    assert a.source_hash == canonical_source_hash(json.loads(text))
     assert [n.id for n in c.nodes] == [n.id for n in a.nodes]
+
+
+def test_source_hash_ignores_formatting_but_not_content():
+    data = json.loads(SAMPLE2.read_text(encoding="utf-8"))
+    base = import_workflow_json(data).source_hash
+    reformatted = json.dumps(dict(reversed(list(data.items()))), ensure_ascii=True, indent=4)
+    assert import_workflow_json(reformatted).source_hash == base                    # 缩进 / 键顺序 / 转义
+    assert import_workflow_json(("\ufeff" + json.dumps(data)).encode("utf-8")).source_hash == base  # BOM
+    data["nodes"][0]["label"] += "!"
+    assert import_workflow_json(data).source_hash != base
 
 
 def test_importer_never_writes_upstream_file():
