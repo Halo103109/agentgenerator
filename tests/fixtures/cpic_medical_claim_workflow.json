@@ -1,0 +1,200 @@
+{
+  "workflow_id": "7c3e1f0a9b2d4e6f8a1b2c3d4e5f6a7b",
+  "name": "太平洋医疗险理赔（只读预审与进度查询）",
+  "description": "医疗险理赔试点 M1 只读闭环：诉求接待 → 保单查询 → 有效期/等待期/医院/免赔额预审 → 人工确认；或理赔进度查询",
+  "created_at": "2026-11-28T08:00:00.000000+00:00",
+  "last_updated": "2026-11-28T09:30:00.000000+00:00",
+  "canvas_revision": 5,
+  "nodes": [
+    {
+      "id": "b0a1c2d3-0001-4c5e-9f00-c91c00000001",
+      "label": "接收理赔诉求",
+      "type": "客户诉求",
+      "x": -520, "y": 0,
+      "color": "#BBDEFB",
+      "extension_id": "ext-custom-101",
+      "properties": {
+        "name": "接收理赔诉求",
+        "selectedObjectId": "自定义",
+        "ins_name": "理赔诉求接待",
+        "classLabel": "客户诉求",
+        "kind": "start",
+        "role": "entry",
+        "step_key": "cpic_s1",
+        "accepted": true,
+        "业务说明": "识别客户意图（进度查询 / 理赔预审 / 其他咨询），抽取保单号、案件号、出险类型、就诊信息与费用"
+      }
+    },
+    {
+      "id": "b0a1c2d3-0002-4c5e-9f00-c91c00000002",
+      "label": "按诉求类型分流",
+      "type": "业务规则",
+      "x": -320, "y": 0,
+      "color": "#FFF9C4",
+      "extension_id": "ext-op-102",
+      "properties": {
+        "name": "按诉求类型分流",
+        "selectedObjectId": "4f6a2c1e-8d3b-4a7e-9c2f-1b0e5d6a7c80",
+        "ins_name": "诉求分流规则",
+        "classId": "a7d3e9f1-2b4c-4d6e-8f0a-1c3e5a7b9d21",
+        "classLabel": "业务规则",
+        "kind": "decision",
+        "role": "gateway",
+        "step_key": "cpic_s2",
+        "accepted": true
+      }
+    },
+    {
+      "id": "b0a1c2d3-0003-4c5e-9f00-c91c00000003",
+      "label": "查询理赔进度",
+      "type": "业务操作",
+      "x": -120, "y": -220,
+      "color": "#C8E6C9",
+      "extension_id": "ext-op-103",
+      "properties": {
+        "name": "查询理赔进度",
+        "selectedObjectId": "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b",
+        "ins_name": "理赔案件进度查询",
+        "classId": "c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f",
+        "classLabel": "业务操作",
+        "kind": "operation",
+        "step_key": "cpic_s3",
+        "accepted": true,
+        "接口名称": "getClaim",
+        "关联系统": "太平洋理赔核心系统（本地模拟）"
+      }
+    },
+    {
+      "id": "b0a1c2d3-0004-4c5e-9f00-c91c00000004",
+      "label": "查询保单",
+      "type": "业务操作",
+      "x": -120, "y": 0,
+      "color": "#C8E6C9",
+      "extension_id": "ext-op-104",
+      "properties": {
+        "name": "查询保单",
+        "selectedObjectId": "2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091",
+        "ins_name": "保单状态查询",
+        "classId": "c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f",
+        "classLabel": "业务操作",
+        "kind": "operation",
+        "step_key": "cpic_s4",
+        "accepted": true,
+        "接口名称": "getPolicy",
+        "关联系统": "太平洋保单核心系统（本地模拟）"
+      }
+    },
+    {
+      "id": "b0a1c2d3-0005-4c5e-9f00-c91c00000005",
+      "label": "保单有效期与等待期判断",
+      "type": "业务规则",
+      "x": 100, "y": 0,
+      "color": "#FFF9C4",
+      "extension_id": "ext-op-105",
+      "properties": {
+        "name": "保单有效期与等待期判断",
+        "selectedObjectId": "5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f",
+        "ins_name": "有效期与等待期规则",
+        "classId": "a7d3e9f1-2b4c-4d6e-8f0a-1c3e5a7b9d21",
+        "classLabel": "业务规则",
+        "kind": "decision",
+        "step_key": "cpic_s5",
+        "accepted": true,
+        "规则说明": "保单状态有效、出险日在保险期间内；非意外疾病需已过 90 天等待期，意外无等待期"
+      }
+    },
+    {
+      "id": "b0a1c2d3-0006-4c5e-9f00-c91c00000006",
+      "label": "校验就诊医院",
+      "type": "业务操作",
+      "x": 300, "y": 0,
+      "color": "#C8E6C9",
+      "extension_id": "ext-op-106",
+      "properties": {
+        "name": "校验就诊医院",
+        "selectedObjectId": "6e7f8091-a2b3-4c4d-9e5f-6a7b8c9d0e1f",
+        "ins_name": "就诊医院资质校验",
+        "classId": "c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f",
+        "classLabel": "业务操作",
+        "kind": "operation",
+        "step_key": "cpic_s6",
+        "accepted": true,
+        "接口名称": "checkHospital"
+      }
+    },
+    {
+      "id": "b0a1c2d3-0007-4c5e-9f00-c91c00000007",
+      "label": "免赔额与赔付比例测算",
+      "type": "业务规则",
+      "x": 500, "y": 0,
+      "color": "#FFF9C4",
+      "extension_id": "ext-op-107",
+      "properties": {
+        "name": "免赔额与赔付比例测算",
+        "selectedObjectId": "7f8091a2-b3c4-4d5e-8f6a-7b8c9d0e1f2a",
+        "ins_name": "免赔额测算规则",
+        "classId": "a7d3e9f1-2b4c-4d6e-8f0a-1c3e5a7b9d21",
+        "classLabel": "业务规则",
+        "kind": "operation",
+        "step_key": "cpic_s7",
+        "accepted": true,
+        "执行方式": "规则",
+        "规则说明": "扣除 1 万元年度免赔额；已经社保结算按 100% 赔付，未经社保结算按 60%；超过免原件阈值需寄送纸质原件"
+      }
+    },
+    {
+      "id": "b0a1c2d3-0008-4c5e-9f00-c91c00000008",
+      "label": "人工确认预审结论",
+      "type": "人工审核",
+      "x": 700, "y": -120,
+      "color": "#FFCDD2",
+      "extension_id": "ext-custom-108",
+      "properties": {
+        "name": "人工确认预审结论",
+        "selectedObjectId": "自定义",
+        "ins_name": "预审结论人工复核",
+        "classLabel": "人工审核",
+        "kind": "operation",
+        "step_key": "cpic_s8",
+        "accepted": false
+      }
+    },
+    {
+      "id": "b0a1c2d3-0009-4c5e-9f00-c91c00000009",
+      "label": "生成答复与材料指引",
+      "type": "客户答复",
+      "x": 900, "y": 0,
+      "color": "#E1BEE7",
+      "extension_id": "",
+      "properties": {
+        "name": "生成答复与材料指引",
+        "selectedObjectId": "",
+        "ins_name": "答复与材料指引",
+        "classLabel": "客户答复",
+        "kind": "end",
+        "role": "terminal",
+        "step_key": "cpic_s9",
+        "accepted": true
+      }
+    }
+  ],
+  "edges": [
+    {"id": "e0c10001-0000-4a00-8000-c91ce0000001", "source": {"cell": "b0a1c2d3-0001-4c5e-9f00-c91c00000001", "port": "out"}, "target": {"cell": "b0a1c2d3-0002-4c5e-9f00-c91c00000002", "port": "in"}},
+    {"id": "e0c10002-0000-4a00-8000-c91ce0000002", "source": {"cell": "b0a1c2d3-0002-4c5e-9f00-c91c00000002", "port": "out"}, "target": {"cell": "b0a1c2d3-0003-4c5e-9f00-c91c00000003", "port": "in"}, "label": "进度查询"},
+    {"id": "e0c10003-0000-4a00-8000-c91ce0000003", "source": {"cell": "b0a1c2d3-0002-4c5e-9f00-c91c00000002", "port": "out"}, "target": {"cell": "b0a1c2d3-0004-4c5e-9f00-c91c00000004", "port": "in"}, "label": "理赔预审"},
+    {"id": "e0c10004-0000-4a00-8000-c91ce0000004", "source": {"cell": "b0a1c2d3-0002-4c5e-9f00-c91c00000002", "port": "out"}, "target": {"cell": "b0a1c2d3-0009-4c5e-9f00-c91c00000009", "port": "in"}, "label": "其他"},
+    {"id": "e0c10005-0000-4a00-8000-c91ce0000005", "source": {"cell": "b0a1c2d3-0003-4c5e-9f00-c91c00000003", "port": "success"}, "target": {"cell": "b0a1c2d3-0009-4c5e-9f00-c91c00000009", "port": "in"}, "label": "成功"},
+    {"id": "e0c10006-0000-4a00-8000-c91ce0000006", "source": {"cell": "b0a1c2d3-0003-4c5e-9f00-c91c00000003", "port": "not_found"}, "target": {"cell": "b0a1c2d3-0009-4c5e-9f00-c91c00000009", "port": "in"}, "label": "查无此单"},
+    {"id": "e0c10007-0000-4a00-8000-c91ce0000007", "source": {"cell": "b0a1c2d3-0003-4c5e-9f00-c91c00000003", "port": "error"}, "target": {"cell": "b0a1c2d3-0009-4c5e-9f00-c91c00000009", "port": "in"}, "label": "接口报错"},
+    {"id": "e0c10008-0000-4a00-8000-c91ce0000008", "source": {"cell": "b0a1c2d3-0004-4c5e-9f00-c91c00000004", "port": "out"}, "target": {"cell": "b0a1c2d3-0005-4c5e-9f00-c91c00000005", "port": "in"}, "label": "成功"},
+    {"id": "e0c10009-0000-4a00-8000-c91ce0000009", "source": {"cell": "b0a1c2d3-0004-4c5e-9f00-c91c00000004", "port": "out"}, "target": {"cell": "b0a1c2d3-0009-4c5e-9f00-c91c00000009", "port": "in"}, "label": "查无此单"},
+    {"id": "e0c10010-0000-4a00-8000-c91ce0000010", "source": {"cell": "b0a1c2d3-0004-4c5e-9f00-c91c00000004", "port": "out"}, "target": {"cell": "b0a1c2d3-0009-4c5e-9f00-c91c00000009", "port": "in"}, "label": "接口报错"},
+    {"id": "e0c10011-0000-4a00-8000-c91ce0000011", "source": {"cell": "b0a1c2d3-0005-4c5e-9f00-c91c00000005", "port": "out"}, "target": {"cell": "b0a1c2d3-0006-4c5e-9f00-c91c00000006", "port": "in"}, "label": "保单有效且已过等待期"},
+    {"id": "e0c10012-0000-4a00-8000-c91ce0000012", "source": {"cell": "b0a1c2d3-0005-4c5e-9f00-c91c00000005", "port": "out"}, "target": {"cell": "b0a1c2d3-0009-4c5e-9f00-c91c00000009", "port": "in"}, "label": "否则"},
+    {"id": "e0c10013-0000-4a00-8000-c91ce0000013", "source": {"cell": "b0a1c2d3-0006-4c5e-9f00-c91c00000006", "port": "out"}, "target": {"cell": "b0a1c2d3-0007-4c5e-9f00-c91c00000007", "port": "in"}, "label": "成功"},
+    {"id": "e0c10014-0000-4a00-8000-c91ce0000014", "source": {"cell": "b0a1c2d3-0006-4c5e-9f00-c91c00000006", "port": "out"}, "target": {"cell": "b0a1c2d3-0009-4c5e-9f00-c91c00000009", "port": "in"}, "label": "接口报错"},
+    {"id": "e0c10015-0000-4a00-8000-c91ce0000015", "source": {"cell": "b0a1c2d3-0007-4c5e-9f00-c91c00000007", "port": "out"}, "target": {"cell": "b0a1c2d3-0008-4c5e-9f00-c91c00000008", "port": "in"}, "label": "预估赔付 > 0"},
+    {"id": "e0c10016-0000-4a00-8000-c91ce0000016", "source": {"cell": "b0a1c2d3-0007-4c5e-9f00-c91c00000007", "port": "out"}, "target": {"cell": "b0a1c2d3-0009-4c5e-9f00-c91c00000009", "port": "in"}, "label": "否则"},
+    {"id": "e0c10017-0000-4a00-8000-c91ce0000017", "source": {"cell": "b0a1c2d3-0008-4c5e-9f00-c91c00000008", "port": "out"}, "target": {"cell": "b0a1c2d3-0009-4c5e-9f00-c91c00000009", "port": "in"}}
+  ]
+}

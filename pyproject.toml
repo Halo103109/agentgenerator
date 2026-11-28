@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentgenerator"
+version = "0.1.0"
+description = "自动化 Agent 装配车间：上游流程图 JSON → Workflow IR → Agent Spec → 零私有依赖的 LangGraph 代码包"
+requires-python = ">=3.11"
+dependencies = [
+    "langgraph>=1.0",
+    "langchain-core>=1.0",
+    "langchain-openai>=1.0",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "httpx>=0.27",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "pyyaml>=6.0",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+agentgenerator-check-llm = "agentgenerator.llm:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+agentgenerator = ["compiler/runtime_lib/*.py"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+markers = [
+    "live_llm: 需要真实大模型（读取 .env 中的 LLM_* 配置），默认跳过；使用 --live-llm 启用",
+]
+filterwarnings = [
+    # 测试里用 Starlette TestClient 充当 httpx.Client（ASGI 内存调用），它不支持单次请求 timeout 参数
+    "ignore:You should not use the 'timeout' argument with the TestClient",
+]

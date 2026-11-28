@@ -1,0 +1,334 @@
+"""声明式 Agent Spec（施工图纸）：唯一事实来源，可 YAML/JSON 双向序列化，可放心进 Git（凭证只存 secret_ref）。"""
+from __future__ import annotations
+
+import hashlib
+import json
+import keyword
+import re
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .diagnostics import Diagnostic
+from .ir import EdgeKind, ExecutionType
+
+SPEC_FORMAT_VERSION = "1.0"
+
+FieldType = Literal["str", "int", "float", "bool", "date", "dict", "list", "any"]
+
+# 生成包内置的系统字段（不需要在 state_fields 声明）
+SYSTEM_FIELDS: dict[str, dict[str, Any]] = {
+    "user_input": {"type": "str", "description": "用户本轮输入"},
+    "api_outcomes": {"type": "dict", "description": "接口节点结果分类 {node_id: outcome}（结果边路由依据）"},
+    "errors": {"type": "list", "description": "运行期非致命错误（规则求值、字段校正、接口异常等）"},
+}
+AGENT_FORBIDDEN_WRITES = {"api_outcomes", "errors", "user_input"}
+API_OUTCOMES = ("success", "not_found", "auth_error", "client_error", "error")
+
+_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SECRET_LIKE = re.compile(r"(\bsk-[A-Za-z0-9_\-]{6,}|Bearer\s+\S{6,})")
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class BotProfile(_Strict):
+    name: str = Field(description="Python 包安全的 Bot 标识（生成目录名）")
+    display_name: str = ""
+    profile: str = ""
+    boundaries: list[str] = Field(default_factory=list)
+
+
+class SourceSnapshot(_Strict):
+    workflow_id: str | None = None
+    workflow_name: str | None = None
+    canvas_revision: int | None = None
+    source_hash: str | None = None
+    ir_version: str | None = None
+
+
+class StateField(_Strict):
+    name: str
+    type: FieldType = "any"
+    description: str = ""
+    enum: list[Any] | None = None
+    ontology_ref: str | None = None
+
+
+class NodeSource(_Strict):
+    """上游出处（用于画布还原与追溯）。"""
+    node_id: str | None = None
+    step_key: str | None = None
+    raw_label: str | None = None
+    business_type: str | None = None
+    kind: str | None = None
+    role: str | None = None
+    ontology_status: str | None = None
+    x: float | None = None
+    y: float | None = None
+    color: str | None = None
+
+
+class Assignment(_Strict):
+    field: str
+    expr: str
+
+
+class RuleConfig(_Strict):
+    assignments: list[Assignment] = Field(default_factory=list)
+    description: str = ""
+
+
+class ApiConfig(_Strict):
+    capability: str
+    operation_id: str
+    path_params: dict[str, str] = Field(default_factory=dict)   # 参数名 -> 安全表达式
+    query_params: dict[str, str] = Field(default_factory=dict)
+    result_field: str | None = None
+    timeout_s: float = 10.0
+
+
+class AgentConfig(_Strict):
+    instruction: str
+    reads: list[str] = Field(default_factory=list)
+    writes: list[str] = Field(default_factory=list)
+    max_attempts: int = 2
+
+
+class HumanConfig(_Strict):
+    title: str
+    show_fields: list[str] = Field(default_factory=list)
+    decision_field: str = "human_approved"
+
+
+class SpecNode(_Strict):
+    id: str
+    name: str
+    execution_type: ExecutionType
+    source: NodeSource = Field(default_factory=NodeSource)
+    needs_review: bool = False
+    rule: RuleConfig | None = None
+    api: ApiConfig | None = None
+    agent: AgentConfig | None = None
+    human: HumanConfig | None = None
+
+
+class SpecEdge(_Strict):
+    id: str
+    source: str
+    target: str
+    kind: EdgeKind
+    condition: str | None = None        # 决策边条件（安全表达式）
+    is_default: bool = False            # 决策边兜底
+    outcome: str | None = None          # 结果边对应的接口结果
+    label: str | None = None
+    source_edge_id: str | None = None
+
+
+class GraphSpec(_Strict):
+    entry: str
+    nodes: list[SpecNode]
+    edges: list[SpecEdge] = Field(default_factory=list)
+
+    def node(self, node_id: str) -> SpecNode:
+        for node in self.nodes:
+            if node.id == node_id:
+                return node
+        raise KeyError(node_id)
+
+    def out_edges(self, node_id: str) -> list[SpecEdge]:
+        return [e for e in self.edges if e.source == node_id]
+
+
+class CapabilityOperation(_Strict):
+    operation_id: str
+    method: str
+    path: str
+    summary: str = ""
+    path_params: list[str] = Field(default_factory=list)
+    query_params: list[str] = Field(default_factory=list)
+
+
+class Capability(_Strict):
+    """外部能力绑定（M1 仅 OpenAPI）。只允许 secret_ref，不允许任何明文凭证字段。"""
+    id: str
+    kind: Literal["openapi"] = "openapi"
+    title: str = ""
+    base_url: str = ""
+    openapi_url: str | None = None
+    auth: Literal["none", "bearer"] = "none"
+    secret_ref: str | None = None
+    operations: list[CapabilityOperation] = Field(default_factory=list)
+
+    def operation(self, operation_id: str) -> CapabilityOperation | None:
+        return next((o for o in self.operations if o.operation_id == operation_id), None)
+
+
+class AgentSpec(_Strict):
+    spec_version: str = SPEC_FORMAT_VERSION
+    revision: int = 0
+    bot: BotProfile
+    source_snapshot: SourceSnapshot = Field(default_factory=SourceSnapshot)
+    state_fields: list[StateField] = Field(default_factory=list)
+    graph: GraphSpec
+    capabilities: list[Capability] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _no_plaintext_secret(self) -> "AgentSpec":
+        for cap in self.capabilities:
+            for value in (cap.base_url, cap.openapi_url or "", cap.secret_ref or ""):
+                if _SECRET_LIKE.search(value):
+                    raise ValueError(f"能力 {cap.id} 疑似包含明文凭证；Spec 只能存 secret_ref")
+        return self
+
+    # ---- 序列化 ---------------------------------------------------------
+    def to_dict(self) -> dict[str, Any]:
+        return self.model_dump(mode="json", exclude_none=True)
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict(), ensure_ascii=False, indent=2)
+
+    def to_yaml(self) -> str:
+        return yaml.safe_dump(self.to_dict(), allow_unicode=True, sort_keys=False, width=120)
+
+    @classmethod
+    def from_yaml(cls, text: str) -> "AgentSpec":
+        return cls.model_validate(yaml.safe_load(text))
+
+    @classmethod
+    def from_json(cls, text: str) -> "AgentSpec":
+        return cls.model_validate_json(text)
+
+    def content_hash(self) -> str:
+        """内容哈希（不含 revision，用于判断两版是否实质相同）。"""
+        data = self.to_dict()
+        data.pop("revision", None)
+        canonical = json.dumps(data, ensure_ascii=False, sort_keys=True)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    # ---- 便捷访问 -------------------------------------------------------
+    def capability(self, cap_id: str) -> Capability | None:
+        return next((c for c in self.capabilities if c.id == cap_id), None)
+
+    def field(self, name: str) -> StateField | None:
+        return next((f for f in self.state_fields if f.name == name), None)
+
+
+def is_identifier(name: str) -> bool:
+    """ASCII 标识符（用于 Bot 名、节点 ID：会成为模块名）。"""
+    return bool(_IDENT.match(name)) and not keyword.iskeyword(name)
+
+
+def is_field_name(name: str) -> bool:
+    """State 字段名：允许中文等 Unicode 标识符（如上游“水位”）。"""
+    return name.isidentifier() and not keyword.iskeyword(name) and not name.startswith("_")
+
+
+def validate_spec(spec: AgentSpec) -> list[Diagnostic]:
+    """编译前的确定性校验。error 级别会阻止编译。"""
+    from agentgenerator.compiler.runtime_lib.expr import ExprError, referenced_names  # 避免循环导入
+
+    diags: list[Diagnostic] = []
+
+    def err(code: str, msg: str, node: str | None = None, edge: str | None = None, level: str = "error") -> None:
+        diags.append(Diagnostic(level=level, code=code, message=msg, node_id=node, edge_id=edge))  # type: ignore[arg-type]
+
+    if not is_identifier(spec.bot.name):
+        err("bot_name_invalid", f"bot.name 必须是合法 Python 标识符: {spec.bot.name!r}")
+
+    known_fields = {f.name for f in spec.state_fields} | set(SYSTEM_FIELDS)
+    for f in spec.state_fields:
+        if not is_field_name(f.name):
+            err("field_name_invalid", f"State 字段名不合法: {f.name!r}")
+        if f.name in SYSTEM_FIELDS:
+            err("field_reserved", f"State 字段与系统字段重名: {f.name}")
+
+    def check_expr(expr: str, node: str | None = None, edge: str | None = None) -> None:
+        try:
+            names = referenced_names(expr)
+        except ExprError as exc:
+            err("expr_invalid", f"表达式不合法 `{expr}`: {exc}", node, edge)
+            return
+        unknown = sorted(names - known_fields)
+        if unknown:
+            err("expr_unknown_field", f"表达式 `{expr}` 引用了未声明字段: {unknown}", node, edge)
+
+    def check_field(name: str, node: str, what: str) -> None:
+        if name not in known_fields:
+            err("field_undeclared", f"{what} 引用了未声明字段: {name}", node)
+
+    node_ids = [n.id for n in spec.graph.nodes]
+    if len(node_ids) != len(set(node_ids)):
+        err("node_id_duplicate", "Spec 节点 ID 重复")
+    ids = set(node_ids)
+    if spec.graph.entry not in ids:
+        err("entry_missing", f"入口节点不存在: {spec.graph.entry}")
+
+    for node in spec.graph.nodes:
+        if not is_identifier(node.id):
+            err("node_id_invalid", f"节点 ID 必须是合法 Python 标识符: {node.id!r}", node.id)
+        et = node.execution_type
+        config = getattr(node, et.value)
+        if config is None:
+            err("node_config_missing", f"{et.value} 节点缺少配置", node.id)
+        elif et is ExecutionType.rule:
+            for a in node.rule.assignments:  # type: ignore[union-attr]
+                check_field(a.field, node.id, "规则赋值")
+                check_expr(a.expr, node.id)
+        elif et is ExecutionType.api:
+            api = node.api
+            cap = spec.capability(api.capability)  # type: ignore[union-attr]
+            if cap is None:
+                err("capability_missing", f"未定义能力: {api.capability}", node.id)  # type: ignore[union-attr]
+            else:
+                op = cap.operation(api.operation_id)  # type: ignore[union-attr]
+                if op is None:
+                    err("operation_missing", f"能力 {cap.id} 中找不到操作 {api.operation_id}", node.id)  # type: ignore[union-attr]
+                else:
+                    missing = sorted(set(op.path_params) - set(api.path_params))  # type: ignore[union-attr]
+                    if missing:
+                        err("path_param_unmapped", f"路径参数未映射: {missing}", node.id)
+            for expr in [*api.path_params.values(), *api.query_params.values()]:  # type: ignore[union-attr]
+                check_expr(expr, node.id)
+            if api.result_field:  # type: ignore[union-attr]
+                check_field(api.result_field, node.id, "接口结果字段")  # type: ignore[union-attr]
+        elif et is ExecutionType.agent:
+            for name in node.agent.reads:  # type: ignore[union-attr]
+                check_field(name, node.id, "Agent 读取")
+            for name in node.agent.writes:  # type: ignore[union-attr]
+                check_field(name, node.id, "Agent 写入")
+                if name in AGENT_FORBIDDEN_WRITES:
+                    err("agent_write_forbidden", f"Agent 节点不允许写系统字段: {name}", node.id)
+        elif et is ExecutionType.human:
+            for name in [*node.human.show_fields, node.human.decision_field]:  # type: ignore[union-attr]
+                check_field(name, node.id, "人工确认")
+
+        outs = spec.graph.out_edges(node.id)
+        kinds = {e.kind for e in outs}
+        if et is ExecutionType.api:
+            if EdgeKind.decision in kinds:
+                err("api_decision_edge", "接口节点只能有结果边（成功/查无/报错）；业务条件请放到其后的规则节点", node.id)
+            for e in outs:
+                if e.kind is EdgeKind.outcome and e.outcome not in API_OUTCOMES:
+                    err("outcome_invalid", f"结果边 outcome 不合法: {e.outcome!r}", node.id, e.id)
+        else:
+            if EdgeKind.outcome in kinds:
+                err("outcome_edge_on_non_api", "只有接口节点可以有结果边", node.id)
+        if EdgeKind.sequence in kinds and len(outs) > 1:
+            err("sequence_ambiguous", "存在多条出边时不能使用无条件顺序边", node.id)
+        defaults = [e for e in outs if e.kind is EdgeKind.decision and e.is_default]
+        if len(defaults) > 1:
+            err("decision_default_multiple", "决策边只能有一条兜底边", node.id)
+        for e in outs:
+            if e.kind is EdgeKind.decision and not e.is_default:
+                if not e.condition:
+                    err("decision_condition_missing", f"决策边缺少条件（上游标签: {e.label!r}）", node.id, e.id)
+                else:
+                    check_expr(e.condition, node.id, e.id)
+
+    for e in spec.graph.edges:
+        if e.source not in ids or e.target not in ids:
+            err("edge_dangling", f"边端点不存在: {e.source} -> {e.target}", edge=e.id)
+    return diags
