@@ -68,6 +68,15 @@ export const api = {
       ops,
       ...opts,
     }),
+  saveLayout: (
+    sid: string,
+    body: { positions?: Record<string, { x: number; y: number }>; reset?: boolean; include_session?: boolean },
+  ) =>
+    request<{ has_custom_layout: boolean; positions?: Record<string, { x: number; y: number }>; session?: SessionView }>(
+      'PATCH',
+      `/api/sessions/${sid}/layout`,
+      body,
+    ),
   typePreview: (sid: string, nodeId: string, to: string) =>
     request<TypePreview>('GET', `/api/sessions/${sid}/nodes/${nodeId}/type-preview?to=${encodeURIComponent(to)}`),
 

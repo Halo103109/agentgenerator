@@ -397,24 +397,122 @@ function HumanForm({ node }: { node: SpecNode }) {
   const [title, setTitle] = useState(h?.title ?? `请确认：${node.name}`)
   const [shown, setShown] = useState<string[]>(h?.show_fields ?? [])
   const [decision, setDecision] = useState(h?.decision_field ?? 'human_approved')
-  const fields = (view.spec.state_fields ?? []).map((f) => f.name).filter((f) => f !== decision)
+
+  // 仅收集本节点真正相关的字段：1) 已选展示字段 2) 沿图直连上游节点产出的字段；其他全局字段折叠收起，不再把所有 25 个字段混摊在一起
+  const { fieldMap, directUpstream, otherUpstream, otherFields } = useMemo(() => {
+    const fMap = new Map((view.spec.state_fields ?? []).map((f) => [f.name, f]))
+    const byId = new Map(view.canvas.nodes.map((n) => [n.id, n]))
+    const parents = new Map<string, string[]>()
+    for (const e of view.canvas.edges) {
+      const arr = parents.get(e.target) ?? []
+      arr.push(e.source)
+      parents.set(e.target, arr)
+    }
+    const direct = new Set<string>()
+    for (const pid of parents.get(node.id) ?? []) {
+      const pn = byId.get(pid)
+      for (const w of pn?.writes ?? []) if (w && w !== decision) direct.add(w)
+    }
+    // 沿上游祖先路径收集可达的上游字段（排除无关分支与下游节点）
+    const ancestorWrites = new Set<string>()
+    const visited = new Set<string>([node.id])
+    const stack = [...(parents.get(node.id) ?? [])]
+    while (stack.length) {
+      const cur = stack.pop()!
+      if (visited.has(cur)) continue
+      visited.add(cur)
+      const cn = byId.get(cur)
+      for (const w of cn?.writes ?? []) if (w && w !== decision && !direct.has(w)) ancestorWrites.add(w)
+      for (const pp of parents.get(cur) ?? []) if (!visited.has(pp)) stack.push(pp)
+    }
+    const allDeclared = (view.spec.state_fields ?? []).map((f) => f.name).filter((f) => f !== decision)
+    const others = allDeclared.filter((f) => !direct.has(f) && !ancestorWrites.has(f))
+    return {
+      fieldMap: fMap,
+      directUpstream: Array.from(direct),
+      otherUpstream: Array.from(ancestorWrites),
+      otherFields: others,
+    }
+  }, [view.spec.state_fields, view.canvas.nodes, view.canvas.edges, node.id, decision])
+
+  const toggle = (f: string) => setShown((prev) => (prev.includes(f) ? prev.filter((x) => x !== f) : [...prev, f]))
+  const fieldHint = (name: string) => {
+    const f = fieldMap.get(name)
+    return f?.description ? `${name}（${f.type}）：${f.description}` : name
+  }
   const m = (k: string) => view.field_meta[`nodes.${node.id}.human.${k}`]
+  const suggestedDirect = directUpstream.filter((f) => !shown.includes(f))
+  const moreUpstream = otherUpstream.filter((f) => !shown.includes(f))
+  const moreGlobal = otherFields.filter((f) => !shown.includes(f))
+  const moreCount = moreUpstream.length + moreGlobal.length
+
   return (
     <div className="form">
       <Field label="确认标题" meta={m('title')}>
         <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
       </Field>
-      <Field label="展示给审核人的字段" meta={m('show_fields')} hint="确认结果绑定这些字段的内容哈希：内容变了需要重新确认。">
-        <div className="checks">
-          {fields.map((f) => (
-            <label key={f} className={`check ${shown.includes(f) ? 'on' : ''}`}>
-              <input type="checkbox" checked={shown.includes(f)} onChange={(e) => setShown(e.target.checked ? [...shown, f] : shown.filter((x) => x !== f))} />
-              {f}
-            </label>
+
+      <Field
+        label={`展示给审核人的字段（已选 ${shown.length} 项）`}
+        meta={m('show_fields')}
+        hint="只展示审核人需要核对的核心属性；确认结果绑定这些字段的内容哈希。"
+      >
+        <div className="selected-chips">
+          {shown.map((f) => (
+            <span key={f} className="sel-chip" title={fieldHint(f)}>
+              <span>{f}</span>
+              <button type="button" className="sel-chip-x" onClick={() => toggle(f)} title="移除该展示字段">
+                ✕
+              </button>
+            </span>
           ))}
-          {!fields.length && <span className="muted">还没有可选字段（先完成上游节点配置）</span>}
+          {!shown.length && <span className="muted small">暂未选择展示字段，从下方点选添加</span>}
         </div>
+
+        {suggestedDirect.length > 0 && (
+          <div className="field-picker-group">
+            <span className="muted tiny">上一步产出字段（点击添加）：</span>
+            <div className="checks">
+              {suggestedDirect.map((f) => (
+                <button key={f} type="button" className="check add-pill" title={fieldHint(f)} onClick={() => toggle(f)}>
+                  ＋ {f}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {moreCount > 0 && (
+          <details className="more-fields">
+            <summary>＋ 从更多上游 / 流程字段中选用（{moreCount}）</summary>
+            {moreUpstream.length > 0 && (
+              <div className="field-picker-group">
+                <span className="muted tiny">本路径更早步骤产出：</span>
+                <div className="checks">
+                  {moreUpstream.map((f) => (
+                    <button key={f} type="button" className="check add-pill" title={fieldHint(f)} onClick={() => toggle(f)}>
+                      ＋ {f}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {moreGlobal.length > 0 && (
+              <div className="field-picker-group">
+                <span className="muted tiny">其他分支 / 流程字段：</span>
+                <div className="checks">
+                  {moreGlobal.map((f) => (
+                    <button key={f} type="button" className="check add-pill muted-pill" title={fieldHint(f)} onClick={() => toggle(f)}>
+                      ＋ {f}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </details>
+        )}
       </Field>
+
       <Field label="确认结果写入字段" meta={m('decision_field')}>
         <input className="input" value={decision} onChange={(e) => setDecision(e.target.value)} />
       </Field>
@@ -490,7 +588,7 @@ function TestCallCard({ node }: { node: SpecNode }) {
 
 // ---------------------------------------------------------------------------
 export function NodeInspector({ nodeId }: { nodeId: string }) {
-  const { view, busy, patch } = useWorkbench()
+  const { view, busy, patch, requestDeleteNode } = useWorkbench()
   const node = view.spec.graph.nodes.find((n) => n.id === nodeId)
   const canvas = view.canvas.nodes.find((n) => n.id === nodeId)
   const up = view.upstream[nodeId]
@@ -530,6 +628,15 @@ export function NodeInspector({ nodeId }: { nodeId: string }) {
           ) : (
             <span className="chip applied">已审核</span>
           )}
+          <span className="wf-spacer" />
+          <button
+            className="btn small danger"
+            disabled={!!busy || view.canvas.nodes.length <= 1}
+            title={view.canvas.nodes.length <= 1 ? '至少保留 1 个节点' : '删除该节点（级联清理连线）'}
+            onClick={() => requestDeleteNode(node.id)}
+          >
+            删除
+          </button>
         </div>
       </div>
 

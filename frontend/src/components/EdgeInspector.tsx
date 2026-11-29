@@ -80,7 +80,19 @@ export function EdgeInspector({ edgeId }: { edgeId: string }) {
               </select>
             </label>
           )}
-          <button className="btn primary" disabled={!!busy} onClick={save}>保存边配置</button>
+          <div className="edge-actions">
+            <button className="btn primary" disabled={!!busy} onClick={save}>保存连线</button>
+            <button
+              className="btn danger"
+              disabled={!!busy}
+              onClick={async () => {
+                const ok = await patch([{ op: 'delete_edge', edge_id: edge.id }], '已删除连线')
+                if (ok) select(null)
+              }}
+            >
+              删除连线
+            </button>
+          </div>
         </div>
       </section>
     </div>

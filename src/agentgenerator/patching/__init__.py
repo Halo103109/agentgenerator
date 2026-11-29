@@ -23,8 +23,12 @@ from .engine import (
 from .ops import (
     PATCH_OP_ADAPTER,
     PATCH_OPS_ADAPTER,
+    AddEdge,
+    AddNode,
     AgentPatch,
     ApiPatch,
+    DeleteEdge,
+    DeleteNode,
     HumanPatch,
     PatchOp,
     RulePatch,
@@ -40,7 +44,8 @@ from .ops import (
 __all__ = [
     "PatchOp", "PATCH_OP_ADAPTER", "PATCH_OPS_ADAPTER",
     "UpdateBotProfile", "SetNodeExecutionType", "UpdateNodeConfig", "RulePatch", "ApiPatch", "AgentPatch",
-    "HumanPatch", "UpdateEdge", "UpsertCapability", "UpsertStateField", "SetEntry",
+    "HumanPatch", "UpdateEdge", "AddNode", "DeleteNode", "AddEdge", "DeleteEdge",
+    "UpsertCapability", "UpsertStateField", "SetEntry",
     "PatchError", "PatchResult", "TypeChangePreview", "apply_patch", "parse_ops", "op_label",
     "preview_type_change", "draft_agent_instruction", "ir_node_for", "upstream_operation_id",
     "api_hashes", "changed_paths", "contract_hash", "mapping_hash", "node_io", "prune_state_fields",

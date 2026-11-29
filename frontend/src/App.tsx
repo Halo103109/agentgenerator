@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlowProvider } from '@xyflow/react'
 import { ApiError, api, setToken } from './api'
-import { WorkbenchContext, useWorkbench, type RightTab, type Tone, type Workbench } from './context'
-import type { RunResult, Selection, SessionSummary, SessionView } from './types'
-import { EMPTY_HIGHLIGHT, TYPE_META, traceHighlight } from './util'
+import { WorkbenchContext, useWorkbench, type Tone, type Workbench } from './context'
+import type { CenterTab, RunResult, Selection, SessionSummary, SessionView } from './types'
+import { EMPTY_HIGHLIGHT, traceHighlight } from './util'
 import { TopBar } from './components/TopBar'
+import { GuideStrip } from './components/GuideStrip'
+import { LeftOutline } from './components/LeftOutline'
 import { FlowCanvas } from './components/FlowCanvas'
-import { ChatPanel } from './components/ChatPanel'
-import { RunPanel } from './components/RunPanel'
-import { NodeInspector, PrefillReview } from './components/NodeInspector'
+import { NodeInspector } from './components/NodeInspector'
 import { EdgeInspector } from './components/EdgeInspector'
-import { GapsPanel, SecretsPanel, TicketsPanel } from './components/SidePanels'
-import { SpecDrawer } from './components/SpecDrawer'
+import { CenterDrawer } from './components/CenterDrawer'
+import { BottomRunDock } from './components/BottomRunDock'
+import { FloatingAssistant } from './components/FloatingAssistant'
 
 interface Toast {
   id: number
@@ -19,129 +20,219 @@ interface Toast {
   tone: Tone
 }
 
+const SIDEBAR_KEY = 'agentgenerator.sidebar_widths'
+const DEFAULT_LEFT = 264
+const DEFAULT_RIGHT = 360
+const MIN_LEFT = 200
+const MAX_LEFT = 480
+const MIN_RIGHT = 280
+const MAX_RIGHT = 620
+const MIN_CENTER = 320
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v))
+}
+
+function loadSidebarWidths(): { left: number; right: number } {
+  const narrow = typeof window !== 'undefined' && window.innerWidth < 1360
+  const fallback = { left: narrow ? 236 : DEFAULT_LEFT, right: narrow ? 324 : DEFAULT_RIGHT }
+  try {
+    const raw = localStorage.getItem(SIDEBAR_KEY)
+    if (!raw) return fallback
+    const p = JSON.parse(raw) as Partial<{ left: number; right: number }>
+    return {
+      left: typeof p.left === 'number' ? clamp(Math.round(p.left), MIN_LEFT, MAX_LEFT) : fallback.left,
+      right: typeof p.right === 'number' ? clamp(Math.round(p.right), MIN_RIGHT, MAX_RIGHT) : fallback.right,
+    }
+  } catch {
+    return fallback
+  }
+}
+
 function isView(x: unknown): x is SessionView {
   return !!x && typeof x === 'object' && 'canvas' in x && 'session' in x
 }
 
-function Overview() {
-  const { view, busy, patch, setRightTab } = useWorkbench()
-  const [botName, setBotName] = useState(view.spec.bot.name)
-  const [displayName, setDisplayName] = useState(view.spec.bot.display_name ?? '')
-  const [fieldName, setFieldName] = useState('')
-  const [fieldType, setFieldType] = useState('str')
-  useEffect(() => {
-    setBotName(view.spec.bot.name)
-    setDisplayName(view.spec.bot.display_name ?? '')
-  }, [view.session.session_id, view.spec.bot.name, view.spec.bot.display_name])
-  const pending = view.prefill.filter((p) => p.status === 'pending')
-  const counts = Object.fromEntries(Object.keys(TYPE_META).map((t) => [t, view.canvas.nodes.filter((n) => n.execution_type === t).length]))
-  const fields = view.spec.state_fields ?? []
-  const botDirty = botName.trim() !== view.spec.bot.name || displayName.trim() !== (view.spec.bot.display_name ?? '')
-  const saveBot = () => {
-    if (!botName.trim() || busy) return
-    patch([{ op: 'update_bot_profile', name: botName.trim(), display_name: displayName.trim() }], 'Bot 信息已更新')
+/** 未选中画布元素时：右侧保持极简，只给当前进展、下一步与管理中心入口（不铺满屏字段和缺口墙） */
+function RightEmptyGuide() {
+  const { view, busy, openCenter, openRun, runPrefill, compileNow, focusFirstBlocking } = useWorkbench()
+  const blocking = view.gap_summary.blocking
+  const warning = view.gap_summary.warning
+  const pendingPrefill = view.prefill.filter((p) => p.status === 'pending').length
+  const unconfigured = view.secrets.filter((s) => !s.configured).length
+  const openTickets = view.tickets.filter((t) => t.status !== 'resolved').length
+  const hasApiUnbound = view.gaps.some((g) => g.code === 'api_binding_missing')
+  const compiled = view.session.compiled
+  const stale = Boolean(compiled && compiled.session_revision !== view.session.revision)
+
+  let nextTitle = '准备就绪'
+  let nextDesc = '阻断项已全部完成，可以立即编译生成可运行的智能体。'
+  let nextBtn = '🚀 编译发布'
+  let nextAct: () => void = compileNow
+
+  if (pendingPrefill > 0) {
+    nextTitle = '审阅 AI 预填建议'
+    nextDesc = `已有 ${pendingPrefill} 条预填建议待确认，高把握项支持一键采纳。`
+    nextBtn = '打开预填审阅'
+    nextAct = () => openCenter('prefill')
+  } else if (hasApiUnbound) {
+    nextTitle = '绑定业务接口'
+    nextDesc = '点“一键 AI 预填”，自动读取 OpenAPI 并补全接口绑定与参数映射。'
+    nextBtn = '✨ 一键 AI 预填'
+    nextAct = () => runPrefill()
+  } else if (unconfigured > 0) {
+    nextTitle = '录入安全凭证'
+    nextDesc = `还有 ${unconfigured} 个接口凭证未配置，录入后即可对接口做真实试调。`
+    nextBtn = '去录入凭证'
+    nextAct = () => openCenter('secrets')
+  } else if (blocking > 0) {
+    nextTitle = `处理 ${blocking} 个阻断项`
+    nextDesc = '完成剩余阻断项后即可编译发布。点击下方按钮自动定位到第一项。'
+    nextBtn = '定位下一个阻断项 →'
+    nextAct = focusFirstBlocking
+  } else if (compiled && !stale) {
+    nextTitle = '智能体已发布'
+    nextDesc = `当前已发布 ${compiled.bot_name}（Spec v${compiled.spec_revision}），可以在底部试跑或导出源码。`
+    nextBtn = '▶ 打开在线试跑'
+    nextAct = openRun
   }
-  const addField = async () => {
-    const name = fieldName.trim()
-    if (!name || busy) return
-    const ok = await patch([{ op: 'upsert_state_field', state_field: { name, type: fieldType, description: '人工声明字段' } }], `已声明字段 ${name}`)
-    if (ok) setFieldName('')
-  }
+
   return (
-    <div className="panel-body">
-      <div className="overview-card">
-        <div className="ov-title">{view.session.title}</div>
-        {view.workflow.description && <div className="muted small">{view.workflow.description}</div>}
-        <div className="ov-stats">
-          <span>{view.canvas.nodes.length} 个节点</span>
-          <span>{view.canvas.edges.length} 条边</span>
-          {Object.entries(counts).map(([t, n]) =>
-            n ? (
-              <span key={t} style={{ color: TYPE_META[t as keyof typeof TYPE_META].color }}>
-                {TYPE_META[t as keyof typeof TYPE_META].icon} {TYPE_META[t as keyof typeof TYPE_META].label} {n}
-              </span>
-            ) : null,
-          )}
-        </div>
-        <div className="ov-bot">
-          Bot：<code>{view.spec.bot.name}</code> {view.spec.bot.display_name && `· ${view.spec.bot.display_name}`}
-        </div>
-        {view.sample_info && <div className="hint-box soft">{view.sample_info.description}</div>}
+    <div className="right-empty">
+      <div className="next-card">
+        <div className="next-eyebrow">下一步建议</div>
+        <div className="next-title">{nextTitle}</div>
+        <div className="next-desc">{nextDesc}</div>
+        <button className="btn primary" disabled={!!busy} onClick={nextAct}>
+          {nextBtn}
+        </button>
       </div>
-      <div className="hint-box">
-        👆 点击画布上的任意节点或连线，在这里审阅与微调；红色数字是缺口，<b>✓</b> 表示接口已真实试调通过。
-        {view.gap_summary.total > 0 && (
-          <>
-            {' '}
-            <span className="link" onClick={() => setRightTab('gaps')}>查看全部 {view.gap_summary.total} 个缺口 →</span>
-          </>
-        )}
+
+      <div className="right-tip">
+        点击左侧大纲或画布上的任意<b>节点 / 连线</b>，即可在这里聚焦编辑它的配置与审核信息。
       </div>
-      <details className="section">
-        <summary className="section-title">⚙ Bot 标识与状态字段目录（{fields.length} 个字段）</summary>
-        <div className="form">
-          <div className="row2">
-            <input className="input mono" value={botName} placeholder="Bot 英文标识（Python 标识符）" onChange={(e) => setBotName(e.target.value)} />
-            <input className="input" value={displayName} placeholder="显示名称" onChange={(e) => setDisplayName(e.target.value)} />
-          </div>
-          {botDirty && (
-            <button className="btn small primary" disabled={!!busy || !botName.trim()} onClick={saveBot}>
-              保存 Bot 信息
-            </button>
-          )}
-          <div className="row2">
-            <input className="input mono" value={fieldName} placeholder="新增字段名，如 in_coverage" onChange={(e) => setFieldName(e.target.value)} />
-            <select className="input" value={fieldType} onChange={(e) => setFieldType(e.target.value)}>
-              {['str', 'int', 'float', 'bool', 'date', 'dict', 'list', 'any'].map((t) => (
-                <option key={t} value={t}>{t}</option>
-              ))}
-            </select>
-          </div>
-          <button className="btn small ghost" disabled={!!busy || !fieldName.trim()} onClick={addField}>
-            ＋ 声明状态字段
+
+      <div className="quick-links">
+        <div className="ql-head">检查与管理中心（按需展开）</div>
+        <div className="ql-grid">
+          <button className="ql-card" onClick={() => openCenter('gaps')}>
+            <span>缺口与统计</span>
+            <b className={blocking ? 'text-bad' : warning ? 'text-warn' : 'text-ok'}>
+              {blocking ? `${blocking} 阻断` : warning ? `${warning} 提醒` : '全部通过'}
+            </b>
           </button>
-          {fields.length > 0 && (
-            <div className="chips">
-              {fields.map((f) => (
-                <span key={f.name} className="chip muted" title={f.description || ''}>
-                  {f.name}:{f.type}
-                </span>
-              ))}
-            </div>
-          )}
+          <button className="ql-card" onClick={() => openCenter('secrets')}>
+            <span>安全凭证</span>
+            <b className={unconfigured ? 'text-warn' : 'text-ok'}>{unconfigured ? `${unconfigured} 未配` : '已就绪'}</b>
+          </button>
+          <button className="ql-card" onClick={() => openCenter('tickets')}>
+            <span>开发待办</span>
+            <b>{openTickets ? `${openTickets} 进行中` : '暂无'}</b>
+          </button>
+          <button className="ql-card" onClick={() => openCenter('spec')}>
+            <span>Spec · 字段</span>
+            <b>v{view.session.revision}</b>
+          </button>
         </div>
-      </details>
-      {pending.length > 0 ? (
-        <PrefillReview proposals={view.prefill} />
-      ) : (
-        <div className="empty small">
-          {view.prefill.length ? '预填建议都已处理 ✓' : '还没有 AI 预填建议：在顶部填好 OpenAPI 地址，点“一键 AI 预填”。'}
-        </div>
-      )}
+      </div>
     </div>
   )
 }
 
-function Welcome({ onSample, busy }: { onSample: (k: string) => void; busy: boolean }) {
+function DeleteNodeModal({
+  nodeId,
+  onClose,
+  onConfirmDelete,
+}: {
+  nodeId: string
+  onClose: () => void
+  onConfirmDelete: (nodeId: string, name: string, newEntry?: string) => void
+}) {
+  const { view, busy } = useWorkbench()
+  const node = view.canvas.nodes.find((n) => n.id === nodeId)
+  const others = view.canvas.nodes.filter((n) => n.id !== nodeId)
+  const isEntry = view.canvas.entry === nodeId
+  const incident = view.canvas.edges.filter((e) => e.source === nodeId || e.target === nodeId)
+  const firstChild = view.canvas.edges.find((e) => e.source === nodeId && e.target !== nodeId)?.target
+  const [newEntry, setNewEntry] = useState(firstChild && others.some((n) => n.id === firstChild) ? firstChild : others[0]?.id ?? '')
+
+  if (!node) return null
+
+  const confirm = () => {
+    if (busy) return
+    onClose()
+    onConfirmDelete(nodeId, node.name, isEntry ? newEntry : undefined)
+  }
+
+  return (
+    <div className="modal-mask" onClick={onClose}>
+      <div className="modal compact-modal" onClick={(e) => e.stopPropagation()}>
+        <h3>确认删除节点「{node.name}」？</h3>
+        <div className="pv-block bad">
+          {incident.length > 0 ? (
+            <>将级联删除与该节点相连的 <b>{incident.length} 条连线</b>。</>
+          ) : (
+            <>该节点目前没有关联连线。</>
+          )}
+        </div>
+        {isEntry && (
+          <label className="field">
+            <span className="field-label">该节点是当前流程入口，请指定新的入口节点：</span>
+            <select className="input" value={newEntry} onChange={(e) => setNewEntry(e.target.value)}>
+              {others.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name}（{o.step_key || o.id}）
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <div className="modal-actions">
+          <button className="btn ghost" onClick={onClose}>
+            取消
+          </button>
+          <button className="btn danger-solid" disabled={!!busy || (isEntry && !newEntry)} onClick={confirm}>
+            确认删除
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function Welcome({ onSample, onUpload, busy }: { onSample: (k: string) => void; onUpload: (json: unknown) => void; busy: boolean }) {
+  const fileRef = useRef<HTMLInputElement>(null)
+  const pickFile = async (file: File | undefined) => {
+    if (!file) return
+    try {
+      onUpload(JSON.parse(await file.text()))
+    } catch {
+      alert('不是合法的 JSON 文件')
+    }
+    if (fileRef.current) fileRef.current.value = ''
+  }
   return (
     <div className="welcome">
       <div className="welcome-card">
         <div className="brand-logo big">◆</div>
         <h1>agentgenerator 装配工作台</h1>
-        <p>把上游业务流程图直接变成可试跑、可交付 LangGraph 源码的业务 Agent。<br />看图、点选微调、审 AI 预填——而不是从空白画布拖组件。</p>
+        <p>导入业务流程图 → AI 预填与审稿 → 一键生成可试跑、可导出独立源码的业务 Agent。</p>
         <div className="welcome-actions">
           <button className="sample-card" disabled={busy} onClick={() => onSample('cpic')}>
             <span className="sc-icon">🏥</span>
             <b>太平洋医疗险理赔试点</b>
-            <span>保单查询 · 等待期 / 医院 / 免赔额预审 · 进度查询 · 人工确认</span>
+            <span>完整体验 AI 预填、真实试调、人工确认与在线试跑</span>
           </button>
           <button className="sample-card" disabled={busy} onClick={() => onSample('water')}>
             <span className="sc-icon">🌊</span>
             <b>值班水情样例</b>
-            <span>体验“技术缺口 → 一键转开发待办”</span>
+            <span>体验缺口检查与“一键转开发待办”</span>
           </button>
         </div>
-        <p className="muted small">也可以点顶部“导入 JSON”上传上游原生流程图。</p>
+        <button className="btn ghost" disabled={busy} onClick={() => fileRef.current?.click()}>
+          ⤒ 导入自己的流程图 JSON
+        </button>
+        <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={(e) => pickFile(e.target.files?.[0])} />
       </div>
     </div>
   )
@@ -151,31 +242,106 @@ export default function App() {
   const [sessions, setSessions] = useState<SessionSummary[]>([])
   const [view, setView] = useState<SessionView | null>(null)
   const [selection, setSelection] = useState<Selection>(null)
-  const [leftTab, setLeftTab] = useState<'chat' | 'run'>('chat')
-  const [rightTab, setRightTab] = useState<RightTab>('config')
+  const [centerTab, setCenterTab] = useState<CenterTab | null>(null)
+  const [runOpen, setRunOpen] = useState(false)
+  const [ontologyFilter, setOntologyFilter] = useState<string | null>(null)
+  const [deletingNodeId, setDeletingNodeId] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
   const [runs, setRuns] = useState<RunResult[]>([])
   const [focus, setFocus] = useState<{ id: string; n: number } | null>(null)
-  const [specOpen, setSpecOpen] = useState(false)
+  const [authTick, setAuthTick] = useState(0)
+  const [sidebars, setSidebars] = useState(loadSidebarWidths)
+  const [resizingSide, setResizingSide] = useState<'left' | 'right' | null>(null)
+
   const viewRef = useRef<SessionView | null>(null)
   viewRef.current = view
+  const sidebarsRef = useRef(sidebars)
+  sidebarsRef.current = sidebars
   const inFlightRef = useRef(0)
   const reqSeqRef = useRef(0)
-  const [authTick, setAuthTick] = useState(0)
+
+  useEffect(() => {
+    const onWinResize = () => {
+      const w = window.innerWidth
+      setSidebars((cur) => {
+        const maxLeft = Math.min(MAX_LEFT, Math.max(MIN_LEFT, w - cur.right - MIN_CENTER))
+        const left = clamp(cur.left, MIN_LEFT, maxLeft)
+        const maxRight = Math.min(MAX_RIGHT, Math.max(MIN_RIGHT, w - left - MIN_CENTER))
+        const right = clamp(cur.right, MIN_RIGHT, maxRight)
+        return left === cur.left && right === cur.right ? cur : { left, right }
+      })
+    }
+    window.addEventListener('resize', onWinResize)
+    return () => window.removeEventListener('resize', onWinResize)
+  }, [])
+
+  const startResizeSidebar = useCallback((side: 'left' | 'right', e: React.MouseEvent) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    const startX = e.clientX
+    const startLeft = sidebarsRef.current.left
+    const startRight = sidebarsRef.current.right
+    let latest = { left: startLeft, right: startRight }
+    setResizingSide(side)
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+
+    const onMove = (ev: MouseEvent) => {
+      const dx = ev.clientX - startX
+      const vw = window.innerWidth
+      if (side === 'left') {
+        const max = Math.min(MAX_LEFT, Math.max(MIN_LEFT, vw - startRight - MIN_CENTER))
+        latest = { left: clamp(Math.round(startLeft + dx), MIN_LEFT, max), right: startRight }
+      } else {
+        const max = Math.min(MAX_RIGHT, Math.max(MIN_RIGHT, vw - startLeft - MIN_CENTER))
+        latest = { left: startLeft, right: clamp(Math.round(startRight - dx), MIN_RIGHT, max) }
+      }
+      setSidebars(latest)
+    }
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+      setResizingSide(null)
+      try {
+        localStorage.setItem(SIDEBAR_KEY, JSON.stringify(latest))
+      } catch {
+        /* ignore */
+      }
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }, [])
+
+  const resetSidebarWidth = useCallback((side: 'left' | 'right') => {
+    setSidebars((cur) => {
+      const next = side === 'left' ? { ...cur, left: DEFAULT_LEFT } : { ...cur, right: DEFAULT_RIGHT }
+      try {
+        localStorage.setItem(SIDEBAR_KEY, JSON.stringify(next))
+      } catch {
+        /* ignore */
+      }
+      return next
+    })
+  }, [])
 
   const toast = useCallback((text: string, tone: Tone = 'info') => {
     const id = Date.now() + Math.random()
     setToasts((t) => [...t.slice(-3), { id, text, tone }])
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === 'error' ? 6000 : 3500)
+    window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), tone === 'error' ? 6000 : 3500)
   }, [])
 
   const act = useCallback(
     async <T,>(label: string, fn: () => Promise<T>, success?: string | ((r: T) => string)): Promise<T | null> => {
       const startedSid = viewRef.current?.session.session_id ?? null
       const seq = ++reqSeqRef.current
-      inFlightRef.current += 1
-      setBusy(label)
+      const silent = label === 'layout'
+      if (!silent) {
+        inFlightRef.current += 1
+        setBusy(label)
+      }
       try {
         const r = await fn()
         const isSwitch = label === 'load' || label === 'create'
@@ -186,7 +352,6 @@ export default function App() {
             : null
         if (incomingView) {
           const curSid = viewRef.current?.session.session_id ?? null
-          // 防止慢请求（会话 A）在切换会话（会话 B）后回来覆写当前视图
           if (isSwitch ? seq === reqSeqRef.current : !curSid || curSid === startedSid || incomingView.session.session_id === curSid) {
             setView(incomingView)
           }
@@ -228,8 +393,10 @@ export default function App() {
         }
         return null
       } finally {
-        inFlightRef.current = Math.max(0, inFlightRef.current - 1)
-        if (inFlightRef.current === 0) setBusy(null)
+        if (!silent) {
+          inFlightRef.current = Math.max(0, inFlightRef.current - 1)
+          if (inFlightRef.current === 0) setBusy(null)
+        }
       }
     },
     [toast],
@@ -240,11 +407,75 @@ export default function App() {
       const v = viewRef.current
       if (!v) return false
       const r = await act('patch', () => api.patch(v.session.session_id, v.session.revision, ops, { source }), (x) =>
-        [success ?? '已保存', x.invalidated_nodes.length ? `（${x.invalidated_nodes.length} 个接口的旧试调已自动失效，需重新试调）` : ''].join(''),
+        [success ?? '已保存', x.invalidated_nodes.length ? `（${x.invalidated_nodes.length} 个接口旧试调已失效）` : ''].join(''),
       )
       return !!r
     },
     [act],
+  )
+
+  const saveLayout = useCallback(
+    async (positions?: Record<string, { x: number; y: number }>, reset = false) => {
+      const v = viewRef.current
+      if (!v) return
+      if (!reset && positions) {
+        // 0ms 原地更新本地坐标，后台只做轻量布局持久化（不重算整份 73KB 视图）
+        setView((cur) => {
+          if (!cur || cur.session.session_id !== v.session.session_id) return cur
+          return {
+            ...cur,
+            session: { ...cur.session, has_custom_layout: true },
+            canvas: {
+              ...cur.canvas,
+              nodes: cur.canvas.nodes.map((n) => (positions[n.id] ? { ...n, x: positions[n.id].x, y: positions[n.id].y } : n)),
+            },
+          }
+        })
+        await act('layout', () => api.saveLayout(v.session.session_id, { positions, include_session: false }))
+        return
+      }
+      await act(
+        'layout',
+        () => api.saveLayout(v.session.session_id, { reset: true, include_session: true }),
+        '已还原上游排版',
+      )
+    },
+    [act],
+  )
+
+  const confirmDeleteNode = useCallback(
+    async (nodeId: string, name: string, newEntry?: string) => {
+      const prev = viewRef.current
+      if (!prev) return
+      // 0ms 乐观移除节点与关联连线，后台提交后由服务端权威视图覆盖；失败则无损回滚
+      setSelection(null)
+      setView((cur) => {
+        if (!cur || cur.session.session_id !== prev.session.session_id) return cur
+        const keptEdges = cur.canvas.edges.filter((e) => e.source !== nodeId && e.target !== nodeId)
+        const removedEdgeIds = new Set(cur.canvas.edges.filter((e) => e.source === nodeId || e.target === nodeId).map((e) => e.id))
+        return {
+          ...cur,
+          canvas: {
+            ...cur.canvas,
+            entry: newEntry ?? cur.canvas.entry,
+            nodes: cur.canvas.nodes.filter((n) => n.id !== nodeId).map((n) => (newEntry ? { ...n, is_entry: n.id === newEntry } : n)),
+            edges: keptEdges,
+          },
+          gaps: cur.gaps.filter((g) => g.node_id !== nodeId && (!g.edge_id || !removedEdgeIds.has(g.edge_id))),
+        }
+      })
+      const op: Record<string, unknown> = { op: 'delete_node', node_id: nodeId }
+      if (newEntry) op.new_entry = newEntry
+      const ok = await patch([op], `已删除节点「${name}」`)
+      if (!ok) {
+        setView((cur) =>
+          cur && cur.session.session_id === prev.session.session_id && cur.session.revision === prev.session.revision
+            ? prev
+            : cur,
+        )
+      }
+    },
+    [patch],
   )
 
   const loadSession = useCallback(
@@ -252,14 +483,14 @@ export default function App() {
       const v = await act('load', () => api.getSession(sid))
       if (v) {
         setSelection(null)
+        setOntologyFilter(null)
         setRuns([])
-        setRightTab('config')
+        setCenterTab(null)
       }
     },
     [act],
   )
 
-  // 首次打开（或在首屏 401 填入 API_TOKEN 后）：恢复最近的会话
   useEffect(() => {
     act('load', () => api.listSessions()).then((list) => {
       if (list) {
@@ -274,7 +505,6 @@ export default function App() {
     api.listSessions().then(setSessions).catch(() => undefined)
   }, [view?.session.session_id, view?.session.revision, view?.session.compiled?.spec_hash])
 
-  // 选中的节点 / 边被删除或切换会话后自动清理
   useEffect(() => {
     if (!view || !selection) return
     const exists = selection.kind === 'node' ? view.canvas.nodes.some((n) => n.id === selection.id) : view.canvas.edges.some((e) => e.id === selection.id)
@@ -282,12 +512,13 @@ export default function App() {
   }, [view, selection])
 
   const createSample = async (key: string) => {
-    const v = await act('create', () => api.createSession({ sample: key }), '已载入样例，先看看画布上的红点吧')
+    const v = await act('create', () => api.createSession({ sample: key }), '已载入样例，跟着顶部指引推进吧')
     if (v) {
       setSelection(null)
+      setOntologyFilter(null)
       setRuns([])
-      setLeftTab('chat')
-      setRightTab('config')
+      setRunOpen(false)
+      setCenterTab(null)
     }
   }
 
@@ -295,32 +526,81 @@ export default function App() {
     const v = await act('create', () => api.createSession({ workflow: json }), '已导入流程图')
     if (v) {
       setSelection(null)
+      setOntologyFilter(null)
       setRuns([])
+      setRunOpen(false)
+      setCenterTab(null)
     }
   }
 
-  const prefill = async (url: string) => {
-    if (!view) return
-    await act('prefill', () => api.prefill(view.session.session_id, { openapi_url: url.trim() || undefined, base_revision: view.session.revision }), (r) => {
-      const g = r.groups
-      const total = Object.values(g).reduce((n, x) => n + x.length, 0)
-      return total
-        ? `生成 ${total} 条预填建议：高把握 ${g.high.length}（可一键确认）、中 ${g.medium.length}、低 ${g.low.length}、冲突 ${g.conflict.length}${r.llm_used ? ' · 含大模型建议' : ''}`
-        : '没有新的预填建议'
-    })
-    setSelection(null)
-    setRightTab('config')
-  }
+  const runPrefill = useCallback(
+    async (url?: string) => {
+      const v = viewRef.current
+      if (!v) return
+      const targetUrl = (url ?? v.session.openapi_url ?? 'http://127.0.0.1:8900/openapi.json').trim()
+      const res = await act(
+        'prefill',
+        () => api.prefill(v.session.session_id, { openapi_url: targetUrl || undefined, base_revision: v.session.revision }),
+        (r) => {
+          const total = Object.values(r.groups).reduce((n, x) => n + x.length, 0)
+          return total ? `已生成 ${total} 条预填建议（高把握 ${r.groups.high.length} 条可一键确认）` : '没有新的预填建议'
+        },
+      )
+      if (res && Object.values(res.groups).some((x) => x.length > 0)) {
+        setCenterTab('prefill')
+      }
+    },
+    [act],
+  )
 
-  const compile = async () => {
-    if (!view) return
+  const compileNow = useCallback(async () => {
+    const v = viewRef.current
+    if (!v) return
     const r = await act(
       'compile',
-      () => api.compile(view.session.session_id, { base_revision: view.session.revision }),
+      () => api.compile(v.session.session_id, { base_revision: v.session.revision }),
       (x) => `已编译发布 ${x.bot_name}（Spec v${x.revision}）`,
     )
-    if (r) setLeftTab('run')
-    else if (viewRef.current?.gap_summary.blocking) setRightTab('gaps')
+    if (r) {
+      setRunOpen(true)
+    } else if (viewRef.current?.gap_summary.blocking) {
+      setCenterTab('gaps')
+    }
+  }, [act])
+
+  const focusNode = useCallback((id: string) => setFocus((f) => ({ id, n: (f?.n ?? 0) + 1 })), [])
+
+  const focusFirstBlocking = useCallback(() => {
+    const v = viewRef.current
+    if (!v) return
+    const g = v.gaps.find((x) => x.severity === 'blocking')
+    if (!g) {
+      setCenterTab('gaps')
+      return
+    }
+    if (g.edge_id) {
+      setSelection({ kind: 'edge', id: g.edge_id })
+      const edge = v.canvas.edges.find((e) => e.id === g.edge_id)
+      if (edge) focusNode(edge.source)
+    } else if (g.node_id) {
+      setSelection({ kind: 'node', id: g.node_id })
+      focusNode(g.node_id)
+    } else {
+      setCenterTab('gaps')
+    }
+  }, [focusNode])
+
+  const handlePrimaryAction = () => {
+    if (!view) return
+    const hasPendingHigh = view.prefill.some((p) => p.status === 'pending' && p.confidence === 'high' && !p.conflict)
+    const hasApiUnbound = view.gaps.some((g) => g.code === 'api_binding_missing')
+    const compiled = view.session.compiled
+    const stale = Boolean(compiled && compiled.session_revision !== view.session.revision)
+    if (hasPendingHigh) setCenterTab('prefill')
+    else if (hasApiUnbound) runPrefill()
+    else if (view.gap_summary.blocking > 0) focusFirstBlocking()
+    else if (!compiled || stale) compileNow()
+    else setRunOpen((o) => !o)
   }
 
   const onRuns = useCallback((r: RunResult[]) => setRuns(r), [])
@@ -333,18 +613,21 @@ export default function App() {
         busy,
         act,
         patch,
-        select: (s) => {
-          setSelection(s)
-          if (s) setRightTab('config')
-        },
-        focusNode: (id) => setFocus((f) => ({ id, n: (f?.n ?? 0) + 1 })),
+        saveLayout,
+        select: (s) => setSelection(s),
+        focusNode,
         toast,
-        setRightTab,
+        openCenter: (tab = 'gaps') => setCenterTab(tab),
+        closeCenter: () => setCenterTab(null),
+        openRun: () => setRunOpen(true),
+        ontologyFilter,
+        setOntologyFilter,
+        requestDeleteNode: (nodeId) => setDeletingNodeId(nodeId),
+        runPrefill,
+        compileNow,
+        focusFirstBlocking,
       }
     : null
-
-  const openTickets = view?.tickets.filter((t) => t.status !== 'resolved').length ?? 0
-  const unconfigured = view?.secrets.filter((s) => !s.configured).length ?? 0
 
   return (
     <div className="app">
@@ -352,91 +635,99 @@ export default function App() {
         view={view}
         sessions={sessions}
         busy={busy}
+        runOpen={runOpen}
         onSwitch={loadSession}
         onSample={createSample}
         onUpload={upload}
-        onPrefill={prefill}
-        onCompile={compile}
-        onOpenSpec={() => setSpecOpen(true)}
-        onShowGaps={() => setRightTab('gaps')}
+        onOpenCenter={(tab = 'gaps') => setCenterTab(tab)}
+        onToggleRun={() => setRunOpen((o) => !o)}
+        onPrimaryAction={handlePrimaryAction}
       />
+
       {view && ctx ? (
         <WorkbenchContext.Provider value={ctx}>
-          <main className="main">
-            <aside className="left">
-              <div className="tabs">
-                <button className={leftTab === 'chat' ? 'on' : ''} onClick={() => setLeftTab('chat')}>💬 建造对话</button>
-                <button className={leftTab === 'run' ? 'on' : ''} onClick={() => setLeftTab('run')}>
-                  ▶ 在线试跑{view.session.compiled ? '' : '（未发布）'}
-                </button>
-              </div>
-              <div className={`tab-pane ${leftTab === 'chat' ? '' : 'hidden'}`}>
-                <ChatPanel />
-              </div>
-              <div className={`tab-pane ${leftTab === 'run' ? '' : 'hidden'}`}>
-                <RunPanel onRuns={onRuns} />
-              </div>
-            </aside>
+          <GuideStrip />
 
-            <section className="center">
-              <ReactFlowProvider>
-                <FlowCanvas view={view} selection={selection} highlight={highlight} focusId={focus ? `${focus.id}#${focus.n}` : null} onSelect={ctx.select} />
-              </ReactFlowProvider>
-              <div className="canvas-title">
-                <b>{view.session.title}</b>
-                <span className="muted"> · 上游坐标原样还原 · 只看图点选，不做拖拽编排</span>
+          <main
+            className="main-v2"
+            style={{ gridTemplateColumns: `${sidebars.left}px 6px minmax(${MIN_CENTER}px, 1fr) 6px ${sidebars.right}px` }}
+          >
+            <LeftOutline />
+
+            <div
+              className={`col-resizer ${resizingSide === 'left' ? 'active' : ''}`}
+              onMouseDown={(e) => startResizeSidebar('left', e)}
+              onDoubleClick={() => resetSidebarWidth('left')}
+              title="左右拖动调整左侧栏宽度，双击恢复默认"
+              role="separator"
+              aria-orientation="vertical"
+            />
+
+            <section className="center-col">
+              <div className="canvas-stage">
+                <ReactFlowProvider>
+                  <FlowCanvas
+                    highlight={highlight}
+                    focusId={focus ? `${focus.id}#${focus.n}` : null}
+                    onClearRuns={() => setRuns([])}
+                    hasRuns={runs.length > 0}
+                  />
+                </ReactFlowProvider>
               </div>
-              <div className="legend">
-                {Object.values(TYPE_META).map((m) => (
-                  <span key={m.label}>
-                    <i style={{ background: m.color }} />
-                    {m.label}
-                  </span>
-                ))}
-                <span><i className="line solid" />决策 / 成功</span>
-                <span><i className="line dashed" />查无 / 报错</span>
-                {runs.length > 0 && (
-                  <span className="link" onClick={() => setRuns([])}>清除轨迹高亮</span>
-                )}
-              </div>
+              <BottomRunDock open={runOpen} onClose={() => setRunOpen(false)} onRuns={onRuns} />
             </section>
 
-            <aside className="right">
-              <div className="tabs">
-                <button className={rightTab === 'config' ? 'on' : ''} onClick={() => setRightTab('config')}>节点配置</button>
-                <button className={rightTab === 'gaps' ? 'on' : ''} onClick={() => setRightTab('gaps')}>
-                  缺口清单 {view.gap_summary.blocking > 0 ? <span className="badge red">{view.gap_summary.blocking}</span> : view.gap_summary.warning > 0 ? <span className="badge amber">{view.gap_summary.warning}</span> : null}
-                </button>
-                <button className={rightTab === 'tickets' ? 'on' : ''} onClick={() => setRightTab('tickets')}>
-                  开发待办 {openTickets > 0 && <span className="badge blue">{openTickets}</span>}
-                </button>
-                <button className={rightTab === 'secrets' ? 'on' : ''} onClick={() => setRightTab('secrets')}>
-                  安全凭证 {unconfigured > 0 && <span className="badge amber">{unconfigured}</span>}
-                </button>
+            <div
+              className={`col-resizer ${resizingSide === 'right' ? 'active' : ''}`}
+              onMouseDown={(e) => startResizeSidebar('right', e)}
+              onDoubleClick={() => resetSidebarWidth('right')}
+              title="左右拖动调整右侧栏宽度，双击恢复默认"
+              role="separator"
+              aria-orientation="vertical"
+            />
+
+            <aside className="right-v2">
+              <div className="right-head">
+                <b>
+                  {selection?.kind === 'node'
+                    ? '节点配置与审核'
+                    : selection?.kind === 'edge'
+                      ? '关系 / 分支配置'
+                      : '当前工作指引'}
+                </b>
+                {selection && (
+                  <button className="icon-btn" onClick={() => setSelection(null)} title="取消选中">
+                    ✕
+                  </button>
+                )}
               </div>
               <div className="right-body">
-                {rightTab === 'config' &&
-                  (selection?.kind === 'node' ? (
-                    <NodeInspector key={selection.id} nodeId={selection.id} />
-                  ) : selection?.kind === 'edge' ? (
-                    <EdgeInspector key={`${selection.id}:${view.session.revision}`} edgeId={selection.id} />
-                  ) : (
-                    <Overview />
-                  ))}
-                {rightTab === 'gaps' && <GapsPanel />}
-                {rightTab === 'tickets' && <TicketsPanel />}
-                {rightTab === 'secrets' && <SecretsPanel />}
+                {selection?.kind === 'node' ? (
+                  <NodeInspector key={selection.id} nodeId={selection.id} />
+                ) : selection?.kind === 'edge' ? (
+                  <EdgeInspector key={`${selection.id}:${view.session.revision}`} edgeId={selection.id} />
+                ) : (
+                  <RightEmptyGuide />
+                )}
               </div>
             </aside>
           </main>
+
+          {centerTab && <CenterDrawer tab={centerTab} onTab={setCenterTab} onClose={() => setCenterTab(null)} />}
+          {deletingNodeId && (
+            <DeleteNodeModal nodeId={deletingNodeId} onClose={() => setDeletingNodeId(null)} onConfirmDelete={confirmDeleteNode} />
+          )}
+          <FloatingAssistant />
         </WorkbenchContext.Provider>
       ) : (
-        <Welcome onSample={createSample} busy={!!busy} />
+        <Welcome onSample={createSample} onUpload={upload} busy={!!busy} />
       )}
-      {specOpen && view && <SpecDrawer view={view} onClose={() => setSpecOpen(false)} />}
+
       <div className="toasts">
         {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.tone}`}>{t.text}</div>
+          <div key={t.id} className={`toast ${t.tone}`}>
+            {t.text}
+          </div>
         ))}
       </div>
     </div>

@@ -26,6 +26,10 @@ __all__ = [
     "AgentPatch",
     "HumanPatch",
     "UpdateEdge",
+    "AddNode",
+    "DeleteNode",
+    "AddEdge",
+    "DeleteEdge",
     "UpsertCapability",
     "UpsertStateField",
     "SetEntry",
@@ -107,14 +111,56 @@ class UpdateNodeConfig(_Op):
 
 
 class UpdateEdge(_Op):
-    """修改边类型、决策条件、兜底标记、结果映射（接口结果）与标签。"""
+    """修改边类型、端点重连、决策条件、兜底标记、结果映射（接口结果）与标签。"""
     op: Literal["update_edge"] = "update_edge"
     edge_id: str
+    source: str | None = None
+    target: str | None = None
     kind: EdgeKind | None = None
     condition: str | None = Field(default=None, max_length=1000)
     is_default: bool | None = None
     outcome: str | None = None
     label: str | None = Field(default=None, max_length=500)
+
+
+class AddNode(_Op):
+    """在画布上新增一个流程节点（可携带本体类型与初始坐标）。"""
+    op: Literal["add_node"] = "add_node"
+    node_id: str | None = Field(default=None, max_length=128)
+    name: str = Field(min_length=1, max_length=200)
+    execution_type: ExecutionType = ExecutionType.rule
+    x: float | None = None
+    y: float | None = None
+    class_id: str | None = Field(default=None, max_length=200)
+    class_label: str | None = Field(default=None, max_length=200)
+    business_type: str | None = Field(default=None, max_length=200)
+    color: str | None = Field(default=None, max_length=32)
+
+
+class DeleteNode(_Op):
+    """删除节点并级联删除关联连线；若删除入口节点，必须同时指定 new_entry。"""
+    op: Literal["delete_node"] = "delete_node"
+    node_id: str
+    new_entry: str | None = None
+
+
+class AddEdge(_Op):
+    """在两个已有节点之间新增连线（按源节点类型自动推断边类型）。"""
+    op: Literal["add_edge"] = "add_edge"
+    edge_id: str | None = Field(default=None, max_length=128)
+    source: str
+    target: str
+    kind: EdgeKind | None = None
+    condition: str | None = Field(default=None, max_length=1000)
+    is_default: bool = False
+    outcome: str | None = None
+    label: str | None = Field(default=None, max_length=500)
+
+
+class DeleteEdge(_Op):
+    """删除一条连线。"""
+    op: Literal["delete_edge"] = "delete_edge"
+    edge_id: str
 
 
 class UpsertCapability(_Op):
@@ -136,8 +182,8 @@ class SetEntry(_Op):
 
 
 PatchOp = Annotated[
-    Union[UpdateBotProfile, SetNodeExecutionType, UpdateNodeConfig, UpdateEdge, UpsertCapability,
-          UpsertStateField, SetEntry],
+    Union[UpdateBotProfile, SetNodeExecutionType, UpdateNodeConfig, UpdateEdge, AddNode, DeleteNode, AddEdge, DeleteEdge,
+          UpsertCapability, UpsertStateField, SetEntry],
     Field(discriminator="op"),
 ]
 PATCH_OP_ADAPTER: TypeAdapter[Any] = TypeAdapter(PatchOp)

@@ -226,6 +226,7 @@ export interface SessionView {
     openapi_url: string | null
     compiled: { bot_name: string; spec_revision: number; spec_hash: string; session_revision: number; compiled_at: string } | null
     has_history: boolean
+    has_custom_layout?: boolean
   }
   spec: Spec
   canvas: { nodes: CanvasNode[]; edges: CanvasEdge[]; entry: string }
@@ -310,3 +311,15 @@ export interface RunResult {
 }
 
 export type Selection = { kind: 'node'; id: string } | { kind: 'edge'; id: string } | null
+
+export type CenterTab = 'gaps' | 'prefill' | 'secrets' | 'tickets' | 'bot' | 'spec'
+
+export interface OntologyGroup {
+  key: string
+  classId: string | null
+  label: string
+  bound: boolean
+  color: string
+  defaultExecType: ExecType
+  nodes: CanvasNode[]
+}

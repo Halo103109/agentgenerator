@@ -7,7 +7,7 @@ import { fmtTime, pct } from '../util'
 // ---------------------------------------------------------------------------
 // 缺口清单
 // ---------------------------------------------------------------------------
-export function GapsPanel() {
+export function GapsPanel({ onJump }: { onJump?: () => void } = {}) {
   const { view, busy, act, patch, focusNode, select } = useWorkbench()
   const [filter, setFilter] = useState<'all' | 'business' | 'dev'>('all')
   const gaps = view.gaps.filter((g) => filter === 'all' || g.owner_role === filter)
@@ -22,6 +22,7 @@ export function GapsPanel() {
       select({ kind: 'node', id: g.node_id })
       focusNode(g.node_id)
     }
+    onJump?.()
   }
   return (
     <div className="panel-body">

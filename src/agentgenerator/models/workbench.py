@@ -189,6 +189,7 @@ class WorkbenchSession(BaseModel):
     openapi_url: str | None = None
     openapi: dict[str, OpenAPISource] = Field(default_factory=dict)
     prefill: list[PrefillProposal] = Field(default_factory=list)
+    layout_overrides: dict[str, dict[str, float]] = Field(default_factory=dict)  # 画布拖拽坐标覆盖（独立于 Spec revision）
     compiled: CompiledInfo | None = None
     created_at: str = Field(default_factory=utcnow)
     updated_at: str = Field(default_factory=utcnow)

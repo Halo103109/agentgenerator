@@ -81,7 +81,7 @@ function ConfirmCard({ req, onDecide, disabled }: { req: InterruptRequest; onDec
 }
 
 export function RunPanel({ onRuns }: { onRuns: (runs: RunResult[]) => void }) {
-  const { view, busy, act } = useWorkbench()
+  const { view, busy, act, focusNode } = useWorkbench()
   const compiled = view.session.compiled
   const [thread, setThread] = useState(newThreadId)
   const [turns, setTurns] = useState<Turn[]>([])
@@ -101,7 +101,10 @@ export function RunPanel({ onRuns }: { onRuns: (runs: RunResult[]) => void }) {
   useEffect(() => {
     onRuns(turns.map((t) => t.result).filter((r): r is RunResult => !!r))
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' })
-  }, [turns, onRuns])
+    const last = turns.length ? turns[turns.length - 1] : null
+    const intr = last && !last.expired && last.result?.status === 'interrupted' ? last.result.interrupts[0] : null
+    if (intr?.node_id) focusNode(intr.node_id)
+  }, [turns, onRuns, focusNode])
 
   if (!compiled) {
     return (

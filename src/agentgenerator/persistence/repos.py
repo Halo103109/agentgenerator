@@ -113,8 +113,8 @@ class WorkflowRepo:
 # 工作台会话
 # ---------------------------------------------------------------------------
 _SESSION_COLUMNS = ("session_id, workflow_id, title, sample, spec_json, revision, row_version, baseline_json, messages, "
-                    "field_meta, history_assembly, openapi_url, openapi_json, prefill_json, compiled_json, created_at, "
-                    "updated_at")
+                    "field_meta, history_assembly, openapi_url, openapi_json, prefill_json, layout_json, compiled_json, "
+                    "created_at, updated_at")
 
 
 class SessionRepo:
@@ -138,6 +138,7 @@ class SessionRepo:
             openapi_url=row["openapi_url"],
             openapi={k: OpenAPISource.model_validate(v) for k, v in json.loads(row["openapi_json"]).items()},
             prefill=[PrefillProposal.model_validate(p) for p in json.loads(row["prefill_json"])],
+            layout_overrides=json.loads(row["layout_json"]) if row["layout_json"] else {},
             compiled=CompiledInfo.model_validate_json(row["compiled_json"]) if row["compiled_json"] else None,
             created_at=row["created_at"],
             updated_at=row["updated_at"],
@@ -154,12 +155,13 @@ class SessionRepo:
             s.openapi_url,
             _dumps({k: v.model_dump() for k, v in s.openapi.items()}),
             _dumps([p.model_dump() for p in s.prefill]),
+            _dumps(s.layout_overrides),
             s.compiled.model_dump_json() if s.compiled else None,
             s.created_at, s.updated_at,
         )
 
     def create(self, session: WorkbenchSession) -> WorkbenchSession:
-        placeholders = ", ".join("?" * 17)
+        placeholders = ", ".join("?" * 18)
         self.db.execute(f"INSERT INTO sessions({_SESSION_COLUMNS}) VALUES ({placeholders})", self._values(session))
         return session
 

@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     openapi_url      TEXT,
     openapi_json     TEXT NOT NULL DEFAULT '{}',
     prefill_json     TEXT NOT NULL DEFAULT '[]',
+    layout_json      TEXT NOT NULL DEFAULT '{}',
     compiled_json    TEXT,
     created_at       TEXT NOT NULL,
     updated_at       TEXT NOT NULL
@@ -128,11 +129,14 @@ class WorkspaceDB:
             self._conn.execute("PRAGMA busy_timeout = 10000")
             if str(path) != ":memory:":
                 self._conn.execute("PRAGMA journal_mode = WAL")
+                self._conn.execute("PRAGMA synchronous = NORMAL")
             self._conn.executescript(_SCHEMA)
-            # 幂等迁移：旧版库自动补齐 sessions.row_version
+            # 幂等迁移：旧版库自动补齐 sessions.row_version / layout_json
             cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(sessions)").fetchall()}
             if "row_version" not in cols:
                 self._conn.execute("ALTER TABLE sessions ADD COLUMN row_version INTEGER NOT NULL DEFAULT 0")
+            if "layout_json" not in cols:
+                self._conn.execute("ALTER TABLE sessions ADD COLUMN layout_json TEXT NOT NULL DEFAULT '{}'")
             self._conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
                                (str(SCHEMA_VERSION),))
         if str(path) != ":memory:":

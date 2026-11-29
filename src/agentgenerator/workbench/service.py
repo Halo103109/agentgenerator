@@ -279,10 +279,10 @@ class WorkbenchService:
             spec=spec, revision=1, baseline_spec=spec, field_meta=self._initial_meta(spec, ir),
             history_assembly=history, openapi_url=openapi_url or self.default_openapi_url)
         report = self._report(session, ir, [], [])
-        welcome = (f"已导入「{ir.name or key}」：{len(ir.nodes)} 个节点、{len(ir.edges)} 条边，"
-                   f"上游坐标与颜色已原样还原。\n" + summarize_gaps(report, limit=5))
-        if history:
-            welcome += "\n\n💡 这份流程附带历史装配单：点顶部“一键 AI 预填”，高把握项可一键确认。"
+        welcome = (f"已载入「{ir.name or key}」（{len(ir.nodes)} 个节点、{len(ir.edges)} 条边）。\n"
+                   + (f"当前还有 {report.blocking} 个阻断项待处理；" if report.blocking else "当前无阻断缺口，可直接编译发布；")
+                   + ("这份流程带历史装配单，点顶部“一键 AI 预填”可快速补齐高把握配置。"
+                      if history else "你可以点顶部进度条按步骤推进，或直接在这里让我帮你改图纸。"))
         session.messages.append(ChatMessage(id=new_id("m"), role="assistant", content=welcome, revision=1,
                                             intent="welcome"))
         self.sessions.create(session)
@@ -322,9 +322,12 @@ class WorkbenchService:
         for n in spec.graph.nodes:
             reads, writes = node_io(n)
             v = vstate.get(n.id)
+            pos = session.layout_overrides.get(n.id)
             canvas_nodes.append({
                 "id": n.id, "name": n.name, "execution_type": n.execution_type.value,
-                "x": n.source.x, "y": n.source.y, "color": n.source.color, "step_key": n.source.step_key,
+                "x": pos["x"] if pos and "x" in pos else n.source.x,
+                "y": pos["y"] if pos and "y" in pos else n.source.y,
+                "color": n.source.color, "step_key": n.source.step_key,
                 "business_type": n.source.business_type, "class_id": n.source.class_id,
                 "class_label": n.source.class_label, "kind": n.source.kind, "role": n.source.role,
                 "needs_review": n.needs_review, "is_entry": n.id == spec.graph.entry,
@@ -369,7 +372,8 @@ class WorkbenchService:
                         "sample": session.sample, "revision": session.revision, "created_at": session.created_at,
                         "updated_at": session.updated_at, "openapi_url": session.openapi_url,
                         "compiled": session.compiled.model_dump() if session.compiled else None,
-                        "has_history": session.history_assembly is not None},
+                        "has_history": session.history_assembly is not None,
+                        "has_custom_layout": bool(session.layout_overrides)},
             "spec": spec.to_dict(),
             "canvas": {"nodes": canvas_nodes, "edges": canvas_edges, "entry": spec.graph.entry},
             "upstream": upstream,
@@ -412,6 +416,9 @@ class WorkbenchService:
                 provenance="user", confidence="high", status="user_confirmed", detail="人工审核确认", revision=revision))
         flat = flatten_spec(new_spec)
         session.field_meta = {k: v for k, v in meta.items() if k in flat}
+        live_node_ids = {n.id for n in new_spec.graph.nodes}
+        if session.layout_overrides:
+            session.layout_overrides = {k: v for k, v in session.layout_overrides.items() if k in live_node_ids}
         session.spec = new_spec
         session.revision = revision
         with self.db.transaction():
@@ -486,6 +493,37 @@ class WorkbenchService:
             "gaps_after": {"blocking": report.blocking, "warning": report.warning,
                            "gaps": [g.model_dump() for g in report.gaps]},
         }
+
+    def save_layout(self, session_id: str, *, positions: Mapping[str, Mapping[str, Any]] | None = None,
+                    reset: bool = False, include_session: bool = True) -> dict[str, Any]:
+        """保存或重置画布拖拽坐标（独立于 Spec revision，不触发待重编译，不影响纠错率与试调）。"""
+        with self._lock(session_id):
+            session = self._session(session_id)
+            if reset:
+                session.layout_overrides = {}
+            elif positions:
+                valid_ids = {n.id for n in session.spec.graph.nodes}
+                updated = dict(session.layout_overrides)
+                for nid, pt in positions.items():
+                    if nid not in valid_ids or not isinstance(pt, Mapping):
+                        continue
+                    try:
+                        x, y = float(pt["x"]), float(pt["y"])
+                    except (KeyError, TypeError, ValueError):
+                        raise ServiceError(422, f"节点 {nid} 坐标不合法") from None
+                    if x != x or y != y or x in (float("inf"), float("-inf")) or y in (float("inf"), float("-inf")):
+                        raise ServiceError(422, f"节点 {nid} 坐标必须为有限数值")
+                    updated[nid] = {"x": round(x, 2), "y": round(y, 2)}
+                session.layout_overrides = updated
+            try:
+                self.sessions.save(session, expected_revision=session.revision, expected_row_version=session.row_version)
+            except RevisionConflictError as exc:
+                raise ServiceError(409, {"message": str(exc), "current_revision": exc.actual}) from None
+            out: dict[str, Any] = {"has_custom_layout": bool(session.layout_overrides),
+                                   "positions": dict(session.layout_overrides)}
+            if include_session or reset:
+                out["session"] = self.view(session)
+            return out
 
     def type_preview(self, session_id: str, node_id: str, to: str) -> dict[str, Any]:
         session = self._session(session_id)

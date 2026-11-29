@@ -1,4 +1,4 @@
-import type { CanvasEdge, CanvasNode, Confidence, ExecType, FieldMeta, RunResult, TraceEvent } from './types'
+import type { CanvasEdge, CanvasNode, Confidence, ExecType, FieldMeta, OntologyGroup, RunResult, TraceEvent, Upstream } from './types'
 
 export const TYPE_META: Record<ExecType, { label: string; color: string; soft: string; icon: string; hint: string }> = {
   rule: { label: '规则', color: '#d97706', soft: '#fef3c7', icon: '⚖', hint: '确定性表达式判断，毫秒级、不调大模型' },
@@ -56,8 +56,8 @@ export function metaBadge(m: FieldMeta | undefined): { text: string; tone: 'ok' 
 // ---------------------------------------------------------------------------
 // 画布坐标：优先沿用上游 x/y（含负坐标，fitView 自动居中）；缺坐标时按层次自动排版
 // ---------------------------------------------------------------------------
-const SCALE_X = 1.25
-const SCALE_Y = 1.2
+export const SCALE_X = 1.25
+export const SCALE_Y = 1.2
 const GAP_X = 270
 const GAP_Y = 150
 
@@ -153,4 +153,123 @@ export function fmtTime(iso: string | null | undefined): string {
 
 export function newThreadId(): string {
   return 'wb-' + Math.random().toString(36).slice(2, 10)
+}
+
+// ---------------------------------------------------------------------------
+// 左侧栏：本体类型聚合 & 流程层级树
+// ---------------------------------------------------------------------------
+const ONTOLOGY_FALLBACK_COLORS = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6']
+
+export function ontologyKeyFor(node: CanvasNode): string {
+  if (node.class_id) return `cid:${node.class_id}`
+  if (node.class_label) return `lbl:${node.class_label}`
+  if (node.business_type) return `biz:${node.business_type}`
+  return '__custom__'
+}
+
+function guessExecTypeFromLabel(label: string, nodes: CanvasNode[]): ExecType {
+  if (nodes.length) {
+    const counts: Partial<Record<ExecType, number>> = {}
+    for (const n of nodes) counts[n.execution_type] = (counts[n.execution_type] ?? 0) + 1
+    return (Object.entries(counts).sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0))[0]?.[0] as ExecType) ?? 'rule'
+  }
+  if (/操作|接口|查询|校验|调用/.test(label)) return 'api'
+  if (/人工|审核|审批|确认/.test(label)) return 'human'
+  if (/诉求|答复|接待|对话|预警/.test(label)) return 'agent'
+  return 'rule'
+}
+
+export function buildOntologyGroups(nodes: CanvasNode[], upstream: Record<string, Upstream>): OntologyGroup[] {
+  const map = new Map<string, CanvasNode[]>()
+  for (const n of nodes) {
+    const k = ontologyKeyFor(n)
+    const arr = map.get(k) ?? []
+    arr.push(n)
+    map.set(k, arr)
+  }
+  let colorIdx = 0
+  const groups: OntologyGroup[] = []
+  for (const [key, members] of map.entries()) {
+    const first = members[0]
+    const up = upstream[first.id]
+    const bound = Boolean(first.class_id || up?.ontology.status === 'bound')
+    const label = first.class_label || first.business_type || (bound ? first.class_id ?? '本体类型' : '自定义 / 未绑定')
+    const color = first.color || TYPE_META[first.execution_type]?.color || ONTOLOGY_FALLBACK_COLORS[colorIdx++ % ONTOLOGY_FALLBACK_COLORS.length]
+    groups.push({
+      key,
+      classId: first.class_id,
+      label,
+      bound,
+      color,
+      defaultExecType: guessExecTypeFromLabel(label, members),
+      nodes: members,
+    })
+  }
+  return groups.sort((a, b) => {
+    if (a.bound !== b.bound) return a.bound ? -1 : 1
+    if (a.nodes.length !== b.nodes.length) return b.nodes.length - a.nodes.length
+    return a.label.localeCompare(b.label, 'zh-CN')
+  })
+}
+
+export interface HierarchyItem {
+  key: string
+  kind: 'node' | 'ref' | 'cycle'
+  node: CanvasNode
+  edge?: CanvasEdge
+  depth: number
+  children: HierarchyItem[]
+}
+
+export function buildHierarchy(
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+  entry: string,
+): { roots: HierarchyItem[]; orphans: CanvasNode[] } {
+  const byId = new Map(nodes.map((n) => [n.id, n]))
+  const out = new Map<string, CanvasEdge[]>()
+  for (const e of edges) {
+    const arr = out.get(e.source) ?? []
+    arr.push(e)
+    out.set(e.source, arr)
+  }
+  // 边排序：成功 / 正常条件优先，兜底与报错靠后，保证层级稳定易读
+  for (const arr of out.values()) {
+    arr.sort((a, b) => {
+      const rank = (e: CanvasEdge) => (e.outcome === 'success' ? 0 : e.is_default ? 3 : e.outcome && e.outcome !== 'success' ? 2 : 1)
+      return rank(a) - rank(b) || a.id.localeCompare(b.id)
+    })
+  }
+  const visited = new Set<string>()
+  let seq = 0
+
+  const walk = (nodeId: string, depth: number, path: Set<string>, viaEdge?: CanvasEdge): HierarchyItem | null => {
+    const node = byId.get(nodeId)
+    if (!node) return null
+    const key = `${nodeId}#${++seq}`
+    if (path.has(nodeId)) {
+      return { key, kind: 'cycle', node, edge: viaEdge, depth, children: [] }
+    }
+    if (visited.has(nodeId)) {
+      return { key, kind: 'ref', node, edge: viaEdge, depth, children: [] }
+    }
+    visited.add(nodeId)
+    const nextPath = new Set(path)
+    nextPath.add(nodeId)
+    const children: HierarchyItem[] = []
+    for (const e of out.get(nodeId) ?? []) {
+      const child = walk(e.target, depth + 1, nextPath, e)
+      if (child) children.push(child)
+    }
+    return { key, kind: 'node', node, edge: viaEdge, depth, children }
+  }
+
+  const roots: HierarchyItem[] = []
+  const startId = byId.has(entry) ? entry : nodes[0]?.id
+  if (startId) {
+    const root = walk(startId, 0, new Set())
+    if (root) roots.push(root)
+  }
+  const orphans = nodes.filter((n) => !visited.has(n.id))
+  return { roots, orphans }
 }

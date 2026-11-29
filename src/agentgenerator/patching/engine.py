@@ -22,6 +22,7 @@ from agentgenerator.models.spec import (
     AgentSpec,
     ApiConfig,
     HumanConfig,
+    NodeSource,
     RuleConfig,
     SpecEdge,
     SpecNode,
@@ -36,6 +37,10 @@ from .ops import (
     EXECUTION_TYPE_LABELS,
     MAX_OPS_PER_PATCH,
     PATCH_OPS_ADAPTER,
+    AddEdge,
+    AddNode,
+    DeleteEdge,
+    DeleteNode,
     SetEntry,
     SetNodeExecutionType,
     UpdateBotProfile,
@@ -182,6 +187,8 @@ def op_label(spec: AgentSpec, op: Any) -> str:
         return f"「{name}」" + ("：" + "，".join(bits) if bits else "配置更新")
     if isinstance(op, UpdateEdge):
         bits = []
+        if op.source is not None or op.target is not None:
+            bits.append("调整连线端点")
         if op.kind is not None:
             bits.append({"decision": "决策边", "outcome": "结果边", "sequence": "顺序边"}[op.kind.value])
         if "condition" in op.model_fields_set:
@@ -193,6 +200,14 @@ def op_label(spec: AgentSpec, op: Any) -> str:
         if "label" in op.model_fields_set:
             bits.append("标签")
         return f"边「{_edge_name(spec, op.edge_id)}」：" + ("，".join(bits) or "更新")
+    if isinstance(op, AddNode):
+        return f"新增{EXECUTION_TYPE_LABELS[op.execution_type]}节点「{op.name}」"
+    if isinstance(op, DeleteNode):
+        return f"删除节点「{_node_name(spec, op.node_id)}」"
+    if isinstance(op, AddEdge):
+        return f"新增连线「{_node_name(spec, op.source)} → {_node_name(spec, op.target)}」"
+    if isinstance(op, DeleteEdge):
+        return f"删除连线「{_edge_name(spec, op.edge_id)}」"
     if isinstance(op, UpsertCapability):
         return f"能力 {op.capability.id}（{len(op.capability.operations)} 个操作）"
     if isinstance(op, UpsertStateField):
@@ -377,10 +392,136 @@ def _apply_one(spec: AgentSpec, op: Any, ir: WorkflowIR | None, result: PatchRes
             raise PatchError(f"节点配置不合法：{exc.errors()[0]['loc']} {exc.errors()[0]['msg']}") from None
         return spec.model_copy(update={"graph": spec.graph.model_copy(update={"nodes": nodes})})
 
+    if isinstance(op, AddNode):
+        name = op.name.strip()
+        if not name:
+            raise PatchError("节点名称不能为空")
+        existing_ids = {n.id for n in nodes}
+        if op.node_id is not None:
+            if not is_identifier(op.node_id):
+                raise PatchError(f"节点 ID 必须是合法标识符：{op.node_id!r}")
+            if op.node_id in existing_ids:
+                raise PatchError(f"节点 ID 已存在：{op.node_id}")
+            nid = op.node_id
+        else:
+            seq = 1
+            while f"n_node_{seq}" in existing_ids:
+                seq += 1
+            nid = f"n_node_{seq}"
+        source = NodeSource(
+            x=op.x, y=op.y, color=op.color,
+            class_id=op.class_id, class_label=op.class_label,
+            business_type=op.business_type or op.class_label,
+            ontology_status="bound" if op.class_id else ("custom" if op.class_label else "unbound"),
+        )
+        et = op.execution_type
+        cfg: dict[str, Any] = {}
+        if et is ExecutionType.rule:
+            cfg["rule"] = RuleConfig(description="")
+        elif et is ExecutionType.agent:
+            cfg["agent"] = AgentConfig(instruction=f"你负责流程步骤「{name}」。\n请根据用户输入与上下文给出简洁、准确的答复。",
+                                       reads=[], writes=["reply"])
+        elif et is ExecutionType.human:
+            cfg["human"] = HumanConfig(title=f"请确认：{name}", show_fields=[])
+        node = SpecNode(id=nid, name=name, execution_type=et, source=source, needs_review=True, **cfg)
+        nodes.append(node)
+        for key in cfg:
+            result.auto_drafted.append(f"nodes.{nid}.{key}.")
+        return spec.model_copy(update={"graph": spec.graph.model_copy(update={"nodes": nodes})})
+
+    if isinstance(op, DeleteNode):
+        i = _find_node(nodes, op.node_id)
+        if len(nodes) <= 1:
+            raise PatchError("流程至少需要保留 1 个节点，不能删除最后一个节点")
+        remaining_ids = {n.id for n in nodes if n.id != op.node_id}
+        new_entry = spec.graph.entry
+        if spec.graph.entry == op.node_id:
+            if not op.new_entry or op.new_entry not in remaining_ids:
+                raise PatchError("正在删除当前入口节点，请同时指定一个有效的替代入口节点（new_entry）")
+            new_entry = op.new_entry
+        nodes.pop(i)
+        edges = [e for e in edges if e.source != op.node_id and e.target != op.node_id]
+        return spec.model_copy(update={"graph": spec.graph.model_copy(update={"entry": new_entry, "nodes": nodes, "edges": edges})})
+
+    if isinstance(op, AddEdge):
+        src_idx = _find_node(nodes, op.source)
+        _find_node(nodes, op.target)
+        if op.source == op.target:
+            raise PatchError("不允许节点连接到自身")
+        src_node = nodes[src_idx]
+        existing_outs = [e for e in edges if e.source == op.source]
+        existing_ids = {e.id for e in edges}
+        if op.edge_id is not None:
+            if not is_identifier(op.edge_id):
+                raise PatchError(f"边 ID 必须是合法标识符：{op.edge_id!r}")
+            if op.edge_id in existing_ids:
+                raise PatchError(f"边 ID 已存在：{op.edge_id}")
+            eid = op.edge_id
+        else:
+            base_id = f"e_{op.source}__{op.target}"
+            eid = base_id if base_id not in existing_ids else ""
+            if not eid:
+                seq = 2
+                while f"{base_id}_{seq}" in existing_ids:
+                    seq += 1
+                eid = f"{base_id}_{seq}"
+        if op.kind is not None:
+            kind = op.kind
+        elif src_node.execution_type is ExecutionType.api:
+            kind = EdgeKind.outcome
+        elif existing_outs:
+            kind = EdgeKind.decision
+        else:
+            kind = EdgeKind.sequence
+        condition: str | None = None
+        is_default = bool(op.is_default)
+        outcome: str | None = None
+        if kind is EdgeKind.decision:
+            if op.condition:
+                _check_expr(op.condition, "决策条件")
+                condition = op.condition.strip()
+                is_default = False
+            # 若源节点原本只有 1 条顺序边，新增分支时自动将旧顺序边升级为兜底决策边，保持出边类型一致
+            if existing_outs and all(e.kind is EdgeKind.sequence for e in existing_outs):
+                edges = [
+                    e.model_copy(update={"kind": EdgeKind.decision, "is_default": True, "condition": None})
+                    if e.source == op.source and e.kind is EdgeKind.sequence else e
+                    for e in edges
+                ]
+        elif kind is EdgeKind.outcome:
+            if op.outcome is not None:
+                if op.outcome not in API_OUTCOMES:
+                    raise PatchError(f"接口结果只能是 {list(API_OUTCOMES)}：{op.outcome!r}")
+                outcome = op.outcome
+            else:
+                used_outcomes = {e.outcome for e in existing_outs if e.outcome}
+                outcome = next((o for o in ("success", "not_found", "error", "auth_error", "client_error")
+                                if o not in used_outcomes), None)
+            is_default = False
+        else:
+            is_default = False
+        edge = SpecEdge(id=eid, source=op.source, target=op.target, kind=kind,
+                        condition=condition, is_default=is_default, outcome=outcome, label=op.label)
+        edges.append(edge)
+        return spec.model_copy(update={"graph": spec.graph.model_copy(update={"edges": edges})})
+
+    if isinstance(op, DeleteEdge):
+        i = _find_edge(edges, op.edge_id)
+        edges.pop(i)
+        return spec.model_copy(update={"graph": spec.graph.model_copy(update={"edges": edges})})
+
     if isinstance(op, UpdateEdge):
         i = _find_edge(edges, op.edge_id)
         data = edges[i].model_dump(mode="json")
         fields_set = op.model_fields_set
+        if op.source is not None:
+            _find_node(nodes, op.source)
+            data["source"] = op.source
+        if op.target is not None:
+            _find_node(nodes, op.target)
+            data["target"] = op.target
+        if data["source"] == data["target"]:
+            raise PatchError("不允许节点连接到自身")
         if op.kind is not None:
             data["kind"] = op.kind.value
             if op.kind is EdgeKind.outcome:

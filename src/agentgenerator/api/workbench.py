@@ -44,6 +44,12 @@ class PatchRequest(BaseModel):
     source: Literal["user", "chat_ai"] = "user"
 
 
+class LayoutUpdateRequest(BaseModel):
+    positions: dict[str, dict[str, float]] | None = Field(default=None, description="拖拽后的节点坐标 {node_id: {x, y}}")
+    reset: bool = Field(default=False, description="true 时清空拖拽偏移、恢复上游原始排版")
+    include_session: bool = Field(default=True, description="false 时只返回轻量排版结果，避免拖拽落盘重算整份视图")
+
+
 class PrefillRequest(BaseModel):
     openapi_url: str | None = Field(default=None, max_length=2000)
     capability_id: str | None = Field(default=None, max_length=64)
@@ -137,7 +143,12 @@ def register_workbench_routes(app: FastAPI, svc: WorkbenchService, *, publish: C
         call(svc.delete_session, check_id(session_id, "session_id"))
         return {"deleted": session_id}
 
-    # ---- 补丁 -------------------------------------------------------------
+    # ---- 补丁与画布排版 ---------------------------------------------------
+    @app.patch("/api/sessions/{session_id}/layout")
+    def save_layout(session_id: str, req: LayoutUpdateRequest) -> dict[str, Any]:
+        return call(svc.save_layout, check_id(session_id, "session_id"), positions=req.positions, reset=req.reset,
+                    include_session=req.include_session)
+
     @app.post("/api/sessions/{session_id}/patches")
     def patch(session_id: str, req: PatchRequest) -> dict[str, Any]:
         return call(svc.patch, check_id(session_id, "session_id"), base_revision=req.base_revision, ops=req.ops,
