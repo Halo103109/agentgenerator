@@ -1,0 +1,25 @@
+{
+  "name": "agentgenerator-workbench",
+  "private": true,
+  "version": "0.2.0",
+  "description": "agentgenerator M2 三栏装配工作台（看图 + 点选微调 + AI 预填审稿）",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "tsc --noEmit -p tsconfig.json && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@xyflow/react": "~12.12.1",
+    "react": "~19.1.10",
+    "react-dom": "~19.1.10"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.3",
+    "@types/react-dom": "~19.3.0",
+    "@vitejs/plugin-react": "~5.2.0",
+    "typescript": "~5.9.3",
+    "vite": "~7.3.8"
+  }
+}

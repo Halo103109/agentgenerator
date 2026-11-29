@@ -102,6 +102,15 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 
 # ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _isolated_workspace_db(tmp_path_factory, monkeypatch):
+    """M2：每个测试使用独立的 SQLite 工作区数据库与凭证文件，绝不触碰仓库里的 .agentgenerator/。"""
+    ws = tmp_path_factory.mktemp("workspace")
+    monkeypatch.setenv("WORKSPACE_DB", str(ws / "workspace.db"))
+    monkeypatch.setenv("SECRET_VAULT_FILE", str(ws / "secrets.json"))
+    yield ws
+
+
 @pytest.fixture(scope="session")
 def mock_cpic_app():
     return create_mock_cpic(api_token=TEST_CPIC_TOKEN)
@@ -169,3 +178,51 @@ def live_cpic_server():
     yield base_url
     server.should_exit = True
     thread.join(timeout=5)
+
+
+# ---------------------------------------------------------------------------
+# M2 装配工作台
+# ---------------------------------------------------------------------------
+CPIC_OPENAPI_URL = "http://cpic-mock/openapi.json"
+
+
+@pytest.fixture()
+def make_workbench(tmp_path, mock_cpic_client):
+    """创建 M2 平台应用（独立 SQLite / 凭证文件 / 产物目录）。默认不注入凭证，用于验证托管凭证流程。"""
+    from agentgenerator.api.app import create_app
+    from agentgenerator.config import Settings
+
+    def factory(**overrides: Any) -> TestClient:
+        kwargs: dict[str, Any] = dict(
+            settings=Settings(_env_file=None, llm_api_key="unused-in-tests"),
+            llm=make_mock_llm(),
+            http_client=mock_cpic_client,
+            endpoints={"cpic_core": "http://cpic-mock"},
+            generated_dir=tmp_path / "generated",
+            spec_store_dir=tmp_path / "specs",
+            db_path=tmp_path / "workspace.db",
+            secret_vault_path=tmp_path / "secrets.json",
+            builder_llm=None,
+            web_dist_dir=tmp_path / "no_web_dist",
+        )
+        kwargs.update(overrides)
+        return TestClient(create_app(**kwargs))
+
+    return factory
+
+
+@pytest.fixture()
+def workbench(make_workbench) -> TestClient:
+    return make_workbench()
+
+
+def new_cpic_session(client: TestClient, *, prefill: bool = True) -> dict[str, Any]:
+    """一键载入太平洋试点 → （可选）加载 OpenAPI 并一键应用高把握预填，返回会话视图。"""
+    view = client.post("/api/sessions", json={"sample": "cpic", "openapi_url": CPIC_OPENAPI_URL}).json()
+    if not prefill:
+        return view
+    sid = view["session"]["session_id"]
+    resp = client.post(f"/api/sessions/{sid}/prefill", json={
+        "openapi_url": CPIC_OPENAPI_URL, "apply_high_confidence": True, "base_revision": view["session"]["revision"]})
+    assert resp.status_code == 200, resp.text
+    return resp.json()["session"]

@@ -25,6 +25,19 @@ class Settings(BaseSettings):
     spec_store_dir: Path = Path(".agentgenerator/specs")
     cpic_api_base_url: str = "http://127.0.0.1:8900"
 
+    # M2 工作台
+    workspace_db: Path = Path(".agentgenerator/workspace.db")
+    """SQLite 工作区数据库（工作流快照 / 会话 / 开发待办 / 试调记录）。"""
+    secret_vault_file: Path | None = None
+    """托管凭证文件（权限 0600）；为空时放在工作区数据库同目录的 secrets.json。"""
+    upstream_correction_threshold: float = 0.35
+    """上游纠错率止损阈值：超过后提示降级为“上游仅作参考”。"""
+    mock_cpic_autostart: bool = True
+    """``python -m agentgenerator.api`` 时是否在后台顺带启动本地模拟太平洋后台（端口空闲时）。"""
+    mock_cpic_port: int = 8900
+    mock_cpic_token: SecretStr = SecretStr("cpic-demo-token")
+    """本地模拟后台要求的演示令牌（为空则不鉴权）。仅用于本地演示，不是任何真实凭证。"""
+
     # 平台服务（python -m agentgenerator.api）：默认只监听本机回环
     api_host: str = "127.0.0.1"
     api_port: int = 8800

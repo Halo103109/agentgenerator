@@ -167,26 +167,38 @@ def make_api_node(
 # agent：受控 LLM 节点（只能写声明过的字段，无法改变路由）
 # ---------------------------------------------------------------------------
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
-_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
+_FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
+_DECODER = json.JSONDecoder()
 _TRUE = {"true", "yes", "y", "1", "是", "对", "已", "已结算", "有"}
 _FALSE = {"false", "no", "n", "0", "否", "不是", "未", "未结算", "没有", "无"}
 
 
-def extract_json_object(text: str) -> dict | None:
-    """从模型输出中提取第一个 JSON 对象（兼容 <think> 思考块与 ```json 代码块）。"""
-    text = _THINK.sub("", text or "").strip()
-    candidates = [m.group(1) for m in _FENCE.finditer(text)]
-    start, end = text.find("{"), text.rfind("}")
-    if start != -1 and end > start:
-        candidates.append(text[start:end + 1])
-    for candidate in candidates:
+def _first_object(text: str) -> dict | None:
+    """从左到右用 ``raw_decode`` 逐个尝试 ``{`` 起点，返回第一个完整解析出的 JSON 对象。
+
+    不做“首个 { 到最后一个 }”的贪婪截取：模型在 JSON 前后夹带说明文字、示例或第二个对象时也不会误拼接。
+    """
+    index = text.find("{")
+    while index != -1:
         try:
-            value = json.loads(candidate)
+            value, end = _DECODER.raw_decode(text, index)
         except ValueError:
+            index = text.find("{", index + 1)
             continue
         if isinstance(value, dict):
             return value
+        index = text.find("{", end)
     return None
+
+
+def extract_json_object(text: str) -> dict | None:
+    """从模型输出中提取第一个 JSON 对象（兼容 <think> 思考块与 ```json 代码块；代码块优先）。"""
+    text = _THINK.sub("", text or "").strip()
+    for match in _FENCE.finditer(text):
+        value = _first_object(match.group(1))
+        if value is not None:
+            return value
+    return _first_object(text)
 
 
 def coerce_value(value: Any, spec: Mapping[str, Any] | None) -> Any:
@@ -197,9 +209,15 @@ def coerce_value(value: Any, spec: Mapping[str, Any] | None) -> Any:
     if ftype == "str":
         value = str(value).strip()
     elif ftype == "int":
-        value = int(float(str(value).replace(",", "").replace("元", "").strip()))
+        num = float(str(value).replace(",", "").replace("元", "").strip())
+        if num != num or num in (float("inf"), float("-inf")):
+            raise ValueError(f"非有限数值: {value!r}")
+        value = int(num)
     elif ftype == "float":
-        value = float(str(value).replace(",", "").replace("元", "").strip())
+        num = float(str(value).replace(",", "").replace("元", "").strip())
+        if num != num or num in (float("inf"), float("-inf")):
+            raise ValueError(f"非有限数值: {value!r}")
+        value = num
     elif ftype == "bool":
         if not isinstance(value, bool):
             text = str(value).strip().lower()
@@ -263,7 +281,9 @@ def make_agent_node(
         human = json.dumps({"用户输入": state.get("user_input", ""), "上下文": context},
                            ensure_ascii=False, default=str)
         messages: list[tuple[str, str]] = [("system", full_system), ("human", human)]
-        data: dict | None = None
+        accepted: dict[str, Any] = {}       # 历次尝试中已通过字段校验的值（后一次的合法值覆盖前一次）
+        rejected: dict[str, str] = {}       # 最近一次尝试中仍不合法的字段 -> 原因
+        parsed_any = False
         raw = ""
         for attempt in range(1, max_attempts + 1):
             started = time.perf_counter()
@@ -271,29 +291,38 @@ def make_agent_node(
             data = extract_json_object(raw)
             emit(deps, "llm_call", node=node_id, attempt=attempt, parsed=data is not None,
                  elapsed_ms=round((time.perf_counter() - started) * 1000, 2))
-            if data is not None:
-                break
-            messages = [*messages, ("ai", raw), ("human", "上一条不是合法 JSON，请只输出 JSON 对象。")]
-
-        updates: dict[str, Any] = {}
-        errors: list[dict] = []
-        if data is None:
-            if "reply" in allowed and raw.strip():  # 答复类节点：退化为纯文本答复
-                updates["reply"] = _THINK.sub("", raw).strip()
-            else:
-                errors.append({"node": node_id, "error": "大模型输出无法解析为 JSON"})
-        else:
+            if data is None:
+                messages = [*messages, ("ai", raw), ("human", "上一条不是合法 JSON，请只输出 JSON 对象。")]
+                continue
+            parsed_any = True
             blocked = sorted(k for k in data if k not in allowed)
-            if blocked:  # 越权写入（含企图改路由/系统字段）一律丢弃
+            if blocked:  # 越权写入（含企图改路由/系统字段）一律丢弃，不参与重试
                 emit(deps, "agent_write_blocked", node=node_id, fields=blocked)
+            rejected = {}
             for key in allowed:
                 if key not in data or data[key] in (None, ""):
                     continue
                 try:
-                    updates[key] = coerce_value(data[key], field_specs.get(key))
-                except (ValueError, TypeError) as exc:
-                    errors.append({"node": node_id, "field": key, "error": str(exc)})
-                    emit(deps, "agent_value_rejected", node=node_id, field=key, error=str(exc))
+                    accepted[key] = coerce_value(data[key], field_specs.get(key))
+                except (ValueError, TypeError, OverflowError) as exc:
+                    if key not in accepted:
+                        rejected[key] = str(exc)
+                    emit(deps, "agent_value_rejected", node=node_id, field=key, error=str(exc), attempt=attempt)
+            if not rejected or attempt == max_attempts:
+                break
+            # 字段校验被拒：在 max_attempts 内把具体错误反馈给模型重试（只要求修正不合法的字段）
+            feedback = "；".join(f"{k}: {why}" for k, why in rejected.items())
+            emit(deps, "agent_retry", node=node_id, attempt=attempt, fields=sorted(rejected))
+            messages = [*messages, ("ai", raw),
+                        ("human", f"以下字段取值不合法：{feedback}。请修正这些字段（不确定就省略该键），只输出 JSON 对象。")]
+
+        updates: dict[str, Any] = dict(accepted)
+        errors: list[dict] = [{"node": node_id, "field": k, "error": why} for k, why in rejected.items()]
+        if not parsed_any:
+            if "reply" in allowed and raw.strip():  # 答复类节点：退化为纯文本答复
+                updates["reply"] = _THINK.sub("", raw).strip()
+            else:
+                errors.append({"node": node_id, "error": "大模型输出无法解析为 JSON"})
         if errors:
             updates["errors"] = errors
         return updates

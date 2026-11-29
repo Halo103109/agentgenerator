@@ -1,93 +1,163 @@
-# agentGenerator
+# agentgenerator
 
+## 这个项目是做什么的
 
+在企业里，很多核心业务其实早就有了清晰的流程图、制度规范和现成的后端系统接口。但想把这些已有资产真正变成一个稳定可靠、能直接上线的智能体（Agent），往往还是得从头开始：人工把流程重新画一遍、手写大量胶水代码、反复调提示词，最后还不一定敢放到真实业务里跑。
 
-## Getting started
+**agentgenerator** 是一个面向企业业务流程的 **Agent 装配与代码生成平台**（可以理解为“用来造 Agent 的 Agent”）。它不要求业务人员从零开始拼装流程，而是直接接住上游已经梳理好的业务流程图和接口描述，自动把每一步拆解成清晰、可执行的运行结构，并把“哪里还缺判断条件、哪里没接上接口、哪里需要人工拍板”一一标出来。
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+接着，业务人员和开发者只需要在轻量的可视化工作台里**看图审稿、点选微调或用自然语言提修改意见**，再把 AI 提前填好的配置核对一遍、真实试调接口。一切确认无误后，系统会一键编译出标准、可读、可维护的 Python 智能体代码——既能在平台里立刻在线试跑，也能完整导出、脱离平台独立部署。
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+---
 
-## Add your files
+## 和 Dify 这类低码 Agent 平台相比，我们有什么优势
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+Dify、Coze 这类可视化低码平台非常适合快速搭建个人助手、知识库问答或轻量原型。但面对规则严谨、需要对接内部系统、还要长期维护的企业业务流程时，低码拖拽平台很容易遇到瓶颈。**agentgenerator** 从设计第一天起就瞄准了这些痛点：
 
+1. **不是从空白画布重新拖拽，而是“接住已有流程，看图审稿”**
+   - 低码平台通常需要人从零拖节点、连线、配变量，把已有的业务流程图再手工抄一遍。
+   - 我们直接还原上游流程图的布局与结构，AI 先结合接口文档和历史装配经验把能确定的配置自动填好，并标注每项建议的出处与把握程度。人不用逐项填表，高把握项可以一键确认，只需要集中精力审阅低把握、有冲突或关键决策点。
+
+2. **流程走向由确定性规则把关，大模型只做擅长的事**
+   - 很多低码工作流把判断、取数、组织回复揉在提示词里，大模型一“发挥不稳定”，整条业务线就会走偏。
+   - 我们把流程里的每一步明确分成四类角色：**规则节点**（纯逻辑计算与分流，毫秒级执行、不调大模型）、**接口节点**（确定性调用业务系统并按成功/查无/报错分叉）、**受控 Agent 节点**（只负责理解意图、抽取信息或生成自然语言回复）、**人工确认节点**（关键节点暂停等待负责人拍板）。大模型只能往被授权的字段里写数据，改不了流程走向，也绕不过业务规则。
+
+3. **能导出干净独立的标准源码，不被平台锁死**
+   - 低码平台的运行逻辑往往强绑定在平台内部的黑盒引擎和私有配置格式里，很难进代码仓库做评审，也不好按企业自己的工程规范部署和二次开发。
+   - 我们采用**先编译、再运行**的路线：平台里直接试跑的，和最终交付导出的，是同一份基于 LangGraph 的标准 Python 代码包，不依赖平台私有库。团队可以把生成的代码直接放进 Git、走常规的评审与上线流程；如果开发者在预留的扩展目录里写了自定义逻辑，重新生成时也会自动保护，不会被误覆盖。
+
+4. **业务与开发有清晰的协作闭环，缺什么一眼看清**
+   - 平台内置确定性的“缺口检查”，不需要靠人肉排查就能把所有阻断上线的问题列出来，并自动区分哪些需要业务确认、哪些需要开发补齐。
+   - 技术缺口可以一键转成**开发待办**（自动附带节点上下文、期望的输入输出和参考参数）；开发配好接口并在工作台里用真实数据试调通过后，对应待办自动闭环。后续只要接口地址或参数映射有改动，旧的试调记录会自动失效并提醒重测。
+
+5. **企业级安全护栏内建在底层**
+   - 接口凭证（Token / 密钥）只保存在服务端本地受控文件中，永远不会进入聊天记录、配置图纸或运行日志，且强制绑定允许发送的服务地址，防止凭证误发到其他接口。
+   - 人工确认环节把审批动作和当时看到的数据摘要绑定在一起，数据一旦变化必须重新确认；同时在底层默认实施出站地址白名单与方法权限控制。
+
+---
+
+## 整体流程与系统架构
+
+为了让整套机制一目了然，我们先看一条流程是如何一步步变成可运行智能体的，再看背后的系统分层。
+
+### 1. 从流程图到可运行智能体的工作流
+
+```mermaid
+flowchart LR
+    A["上游资产输入<br/>业务流程图 JSON + OpenAPI 接口文档"] --> B["自动解析与体检<br/>生成中间图纸 Spec + 缺口清单"]
+    B --> C["三栏装配工作台<br/>左: 对话微调与试跑<br/>中: 看图点选<br/>右: AI 预填审稿 / 试调 / 待办 / 凭证"]
+    C -->|"补齐阻断缺口 + 真实试调"| D["一键编译发布<br/>生成标准 LangGraph 代码包"]
+    D --> E1["平台内在线试跑<br/>画布高亮轨迹 + 人工确认卡片"]
+    D --> E2["独立代码交付<br/>不依赖平台私服，直接进 Git 部署"]
 ```
-cd existing_repo
-git remote add origin https://gitlab.com/halo103109/agentgenerator.git
-git branch -M main
-git push -uf origin main
+
+整条链路可以概括成四步：
+- **接进来**：导入上游流程图 JSON 后，系统把流程节点、连线、坐标和业务属性转成一份结构化的“施工图纸”（`Spec`），同时立刻跑完一轮确定性体检，标出所有阻断项和提醒项。
+- **审一遍**：载入接口的 `OpenAPI` 文档后，AI 预填助手会先结合历史经验与接口定义给出一批配置建议；高把握建议默认折叠支持一键采纳，低把握或冲突项标红提醒人工核对。需要微调时，既可以直接点画布上的节点和连线改表单，也可以在左栏用自然语言让建造助手改图纸。
+- **试一试**：在右侧安全地录入接口凭证，直接对单个接口节点发起真实试调，确认连通性和返回结构；缺接口或联调失败时一键转成开发待办。
+- **跑起来**：阻断缺口清零后点击“编译发布”，编译器把施工图纸翻译成结构清晰的 Python（`LangGraph`）工程。平台托管运行时直接加载这份刚生成的代码供在线试跑，画布同步高亮经过的节点与分支，遇到人工确认节点会弹出核对卡片暂停等待审批。
+
+### 2. 系统分层架构
+
+```mermaid
+flowchart TB
+    subgraph UI["表现层：轻量化三栏网页工作台（React + TypeScript）"]
+        UI1["左栏：建造对话 / 在线试跑"]
+        UI2["中栏：上游流程图只读画布（点选 + 轨迹高亮）"]
+        UI3["右栏：节点配置 / 缺口清单 / 开发待办 / 安全凭证"]
+    end
+
+    subgraph SVC["平台服务层（FastAPI）"]
+        S1["缺口引擎<br/>自动体检 + 业务/开发分工 + 上游纠错率"]
+        S2["统一补丁引擎<br/>唯一修改入口 + 版本防冲突 + 变更自动失效旧试调"]
+        S3["AI 预填 & 建造助手<br/>多来源融合 + 冲突标红 + 建议先审后落盘"]
+        S4["工作台服务<br/>真实试调 / 开发待办闭环 / 凭证托管"]
+    end
+
+    subgraph CORE["编译与运行层"]
+        C1["编译器<br/>图纸校验 → 生成独立 LangGraph Python 代码包"]
+        C2["通用运行时库（四类节点 + 安全护栏）<br/>规则 / 接口 / 受控 Agent / 人工确认"]
+        C3["托管运行时<br/>热加载生成代码 + 会话版本绑定 + 脱敏追踪"]
+    end
+
+    subgraph DATA["本地持久化层"]
+        D1[("SQLite 工作区<br/>工作流快照 / 会话 / 待办 / 试调记录")]
+        D2[("受控凭证文件<br/>权限 0600 + 地址绑定")]
+        D3[("版本库与产物目录<br/>Spec 历史版本 + 生成的 Bot 代码包")]
+    end
+
+    UI --> SVC
+    SVC --> CORE
+    SVC --> DATA
+    CORE --> DATA
 ```
 
-## Integrate with your tools
+### 3. 核心技术特点与设计取舍
 
-* [Set up project integrations](https://gitlab.com/halo103109/agentgenerator/-/settings/integrations)
+- **一份图纸（`Spec`），一个修改通道**
+  无论是右侧点选表单、一键采纳 AI 预填，还是左栏用自然语言对话修改，底层都会转成结构化的“补丁操作”（只精确说明改哪个节点的哪个字段），绝不允许大模型直接重写整份配置。每次保存都会做严格校验和版本号防冲突检查，避免多人或多次操作互相覆盖；只要接口地址或参数映射有改动，系统就会自动把旧的试调记录标为失效，提醒重新验证。
 
-## Collaborate with your team
+- **确定性内核 + 受控大模型**
+  规则计算与分支路由只跑受限的安全条件表达式，不调用大模型，也不会执行任意脚本；接口调用统一走地址白名单与凭证目标校验；大模型节点运行时只能读取声明过的字段，输出经过格式校正与字段白名单过滤——越权写入直接丢弃，格式不对时把具体原因反馈给模型自动修正。
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+- **“托管运行”与“独立交付”完全同源**
+  平台里没有另写一套只供预览用的解释器。你在工作台里点击“编译发布”后，托管运行时加载的就是最终可以原样交出去的 `LangGraph` 代码包，并且每次发布采用“先在暂存目录编译验证 → 再原子切换版本指针”的方式，失败自动回滚，保证线上运行版本与历史版本库始终一致。
 
-## Test and Deploy
+- **内置止损与可追溯机制**
+  每个配置字段都记录了来源（上游导入 / 接口文档 / 历史装配 / AI 预填 / 人工确认），不会在重新预填时悄悄覆盖人工已经确认过的值；同时系统会自动统计“上游纠错率”，如果发现上游流程图本身改动过大，会主动提示将其降级为参考，避免在低质量上游数据上空耗精力。
 
-Use the built-in continuous integration in GitLab.
+---
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+## 快速启动
 
-***
+### 1. 环境准备
 
-# Editing this README
+- Python 3.11+（建议使用虚拟环境）
+- Node.js 18+（仅在修改前端源码重新构建时需要；仓库已内置构建流程）
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+```bash
+# 创建并激活虚拟环境
+python -m venv .venv
+# Linux / macOS: source .venv/bin/activate
+# Windows PowerShell: .\.venv\Scripts\Activate.ps1
 
-## Suggestions for a good README
+# 安装依赖
+pip install -e ".[dev]"
+```
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+### 2. 配置大模型（可选，用于试跑 Agent 节点与 AI 辅助）
 
-## Name
-Choose a self-explaining name for your project.
+复制 `.env.example` 为 `.env`，填入任意兼容 OpenAI 协议的模型配置（例如 DeepSeek、本地部署的 Qwen 等）：
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+```env
+LLM_PROVIDER=deepseek
+LLM_BASE_URL=https://api.deepseek.com/v1
+LLM_MODEL=deepseek-flash
+LLM_API_KEY=你的密钥
+```
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+> 即使暂时不配置大模型，导入流程图、查看缺口、加载 OpenAPI、AI 确定性预填、配置接口和真实试调也都可以正常使用。
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+### 3. 启动工作台
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+```bash
+# 如果首次拉取代码且尚未构建前端，可先构建一次前端静态资源
+cd frontend && npm install && npm run build && cd ..
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+# 单端口启动工作台服务（默认同时在 8900 端口启动本地模拟业务接口，方便开箱体验）
+python -m agentgenerator.api
+```
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+启动后在浏览器打开：
+- **装配工作台页面**：`http://127.0.0.1:8800/`
+- **平台 REST API 文档**：`http://127.0.0.1:8800/docs`
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+### 4. 运行测试
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+```bash
+# 运行全部本地自动化测试
+pytest -q
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+# 运行真实大模型连通性测试（需先在 .env 配置好 LLM_*）
+pytest --live-llm -m live_llm -q
+```

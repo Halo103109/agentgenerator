@@ -30,7 +30,7 @@ agentgenerator-check-llm = "agentgenerator.llm:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-agentgenerator = ["compiler/runtime_lib/*.py"]
+agentgenerator = ["compiler/runtime_lib/*.py", "samples/*.json", "samples/*.yaml", "web_dist/*", "web_dist/assets/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

@@ -50,3 +50,35 @@ def test_live_llm_drives_cpic_bot(live_settings, compiled_cpic, mock_cpic_client
     assert result.reply and ("补" in result.reply or "出院小结" in result.reply)
     key = live_settings.llm_api_key.get_secret_value()
     assert key not in caplog.text and key not in json.dumps(result.to_dict(), ensure_ascii=False)
+
+
+def test_live_builder_prefill_and_chat_are_controlled(live_settings, cpic_openapi):
+    """真实模型担任 AI 预填助手与建造助手：输出必须经过服务端 PatchOp 校验，大模型建议最高只给 medium、只提议不落盘。"""
+    from agentgenerator.builder import PrefillContext, generate_prefill, plan_chat
+    from agentgenerator.gaps import compute_gaps
+    from agentgenerator.importer import import_workflow_json
+    from agentgenerator.ir_to_spec import ir_to_spec
+    from agentgenerator.patching import apply_patch, parse_ops
+
+    from conftest import SAMPLE2
+
+    llm = get_llm(live_settings)
+    ir = import_workflow_json(SAMPLE2)
+    spec = ir_to_spec(ir)
+    proposals = generate_prefill(PrefillContext(spec=spec, ir=ir, docs={"cpic_core": cpic_openapi}, llm=llm))
+    llm_props = [p for p in proposals if "llm" in p.provenance]
+    print(f"\n[live-llm] prefill proposals={len(proposals)} llm={len(llm_props)}")
+    for p in llm_props:
+        print(f"[live-llm]   {p.confidence:<6} {p.slot}: {p.summary[:60]}")
+        assert p.confidence in ("medium", "low")
+    assert llm_props, "大模型应至少为 Agent 提示词 / 接口绑定给出一条建议"
+    current = spec
+    for p in proposals:  # 每条建议都能通过类型化补丁校验并应用
+        current = apply_patch(current, parse_ops(p.ops), ir=ir).spec
+
+    report = compute_gaps(spec, ir=ir)
+    plan = plan_chat("给这个 Bot 加一条边界：不提供任何医疗诊断建议，并把显示名改成“水情值班助手”", spec, report, llm=llm)
+    print(f"[live-llm] chat intent={plan.intent} reply={plan.reply[:120]!r}")
+    assert plan.intent in ("llm_proposal", "llm_reply") and not plan.ops
+    if plan.proposed_ops:
+        apply_patch(spec, plan.proposed_ops)

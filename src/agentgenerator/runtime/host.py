@@ -269,8 +269,43 @@ class HostedRuntime:
         self.allowed_hosts = frozenset(base | {h for h in map(host_of, self.endpoints.values()) if h})
         self.allow_write_methods = allow_write_methods
         self.secret_origins = self._bind_secret_origins(secret_origins)
+        self._secrets_lock = threading.RLock()
+        self._deployment_secrets: frozenset[str] = frozenset(self.secrets.keys())
         self._thread_locks: dict[str, threading.Lock] = {}
         self._thread_locks_guard = threading.Lock()
+
+    # ---- 凭证原子快照与托管更新 -------------------------------------------
+    def is_deployment_secret(self, secret_ref: str) -> bool:
+        return secret_ref in self._deployment_secrets
+
+    def secrets_snapshot(self) -> tuple[dict[str, str], dict[str, frozenset[str]]]:
+        """在同一临界区内成对读取凭证与 origin 绑定，消除轮换时的跨 origin TOCTOU 窗口。"""
+        with self._secrets_lock:
+            return dict(self.secrets), dict(self.secret_origins)
+
+    def set_managed_secret(self, secret_ref: str, value: str, origins: Collection[str]) -> None:
+        """原子替换托管凭证与绑定 origin（部署注入的同名凭证受保护不可覆盖）。"""
+        with self._secrets_lock:
+            if secret_ref in self._deployment_secrets:
+                raise PermissionError(f"凭证 {secret_ref} 由部署环境注入，不可覆写")
+            new_secrets = dict(self.secrets)
+            new_origins = dict(self.secret_origins)
+            new_secrets[secret_ref] = value
+            new_origins[secret_ref] = normalize_origins(origins)
+            self.secrets = new_secrets
+            self.secret_origins = new_origins
+
+    def remove_managed_secret(self, secret_ref: str) -> None:
+        """原子移除托管凭证（部署注入的同名凭证受保护不可删除）。"""
+        with self._secrets_lock:
+            if secret_ref in self._deployment_secrets:
+                raise PermissionError(f"凭证 {secret_ref} 由部署环境注入，不可删除")
+            new_secrets = dict(self.secrets)
+            new_origins = dict(self.secret_origins)
+            new_secrets.pop(secret_ref, None)
+            new_origins.pop(secret_ref, None)
+            self.secrets = new_secrets
+            self.secret_origins = new_origins
 
     # ---- 内部 -------------------------------------------------------------
     def _bind_secret_origins(self, explicit: Mapping[str, Collection[str]] | None) -> dict[str, frozenset[str]]:
@@ -299,17 +334,18 @@ class HostedRuntime:
         return load_agent_package(self.generated_root / bot_name)
 
     def _deps(self, module: ModuleType, tracer: Callable[[dict], None] | None) -> Any:
+        secrets_snap, origins_snap = self.secrets_snapshot()
         return module.AgentDeps(
             llm=self.llm,
             checkpointer=self.checkpointer,
             http_client=self.http_client,
-            secrets=self.secrets,
+            secrets=secrets_snap,
             endpoints=self.endpoints,
             confirm_hook=self.confirm_hook,
             tracer=tracer,
             allowed_hosts=self.allowed_hosts,
             allow_write_methods=self.allow_write_methods,
-            secret_origins=self.secret_origins,
+            secret_origins=origins_snap,
         )
 
     @staticmethod

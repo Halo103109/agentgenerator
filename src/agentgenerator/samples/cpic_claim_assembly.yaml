@@ -1,0 +1,138 @@
+# 太平洋医疗险理赔试点 —— 装配单（AI 预填 + 人工确认后的装配决策）
+# 与上游原生 JSON（cpic_medical_claim_workflow.json）一起经 ir_to_spec() 生成 Agent Spec。
+# 注意：凭证只写 secret_ref，绝不写明文。
+
+bot:
+  name: cpic_claim_assistant
+  display_name: 太平洋医疗险理赔预审助手
+  profile: >-
+    你是中国太平洋保险医疗险理赔服务助手，帮助客户查询理赔进度、做理赔前的条件预审，并告知所需材料。
+  boundaries:
+    - 只做只读查询与预审，不提交理赔立案，不修改任何保单或案件数据
+    - 预审结论仅供参考，最终以保险公司核赔结果和保单合同条款为准
+    - 不索取、不复述完整身份证号、银行卡号等敏感个人信息
+    - 涉及既往症、故意伤害、醉酒、吸毒等责任免除情形时，提示转人工核赔，不自行下结论
+
+entry: cpic_s1
+
+capabilities:
+  - id: cpic_core
+    title: 太平洋保单 / 理赔核心系统（本地模拟）
+    base_url: http://127.0.0.1:8900
+    openapi_url: http://127.0.0.1:8900/openapi.json
+    auth: bearer
+    secret_ref: CPIC_API_TOKEN
+    operation_ids: [getPolicy, checkHospital, getClaim]
+
+# 字段目录（本体投影候选）。只有工作流实际读写的字段才会进入生成的 State。
+state_fields:
+  - {name: intent, type: str, enum: [progress_query, precheck, other], description: 客户诉求类型}
+  - {name: policy_no, type: str, description: 保单号（形如 CPIC-xxxx）, ontology_ref: "cpic:Policy.policyNo"}
+  - {name: claim_id, type: str, description: 理赔案件号（形如 CLM-xxxx）, ontology_ref: "cpic:Claim.claimId"}
+  - {name: incident_type, type: str, enum: [accident, illness], description: 出险类型：accident 意外 / illness 疾病}
+  - {name: visit_type, type: str, enum: [outpatient, inpatient], description: 就诊类型：outpatient 门急诊 / inpatient 住院}
+  - {name: incident_date, type: date, description: 出险或就诊日期 YYYY-MM-DD}
+  - {name: hospital_name, type: str, description: 就诊医院全称}
+  - {name: total_amount, type: float, description: 医疗费用总额（元）}
+  - {name: social_insurance_settled, type: bool, description: 是否已经社保统筹结算}
+  - {name: policy, type: dict, description: "保单查询结果（GET /policies/{policy_no}）"}
+  - {name: claim, type: dict, description: "理赔案件进度（GET /claims/{claim_id}）"}
+  - {name: hospital_check, type: dict, description: 医院资质校验结果（GET /hospitals/check）}
+  - {name: in_coverage, type: bool, description: 出险日是否在保险期间内}
+  - {name: waiting_days_required, type: int, description: 适用等待期天数}
+  - {name: days_since_effective, type: int, description: 出险日距生效日天数}
+  - {name: in_waiting_period, type: bool, description: 是否仍在等待期内}
+  - {name: hospital_ok, type: bool, description: 医院是否符合要求}
+  - {name: covered_base, type: float, description: 扣除年度免赔额后的金额}
+  - {name: payout_ratio, type: float, description: 适用赔付比例}
+  - {name: estimated_payout, type: float, description: 预估赔付金额（元）}
+  - {name: needs_original_docs, type: bool, description: 是否需要寄送纸质原件}
+  - {name: precheck_status, type: str, description: "预审结论：policy_inactive / not_in_coverage / waiting_period / hospital_not_compliant / below_deductible / eligible"}
+  - {name: human_approved, type: bool, description: 人工是否确认预审结论}
+  - {name: reply, type: str, description: 给客户的最终答复}
+  # 以下字段本流程不读写，不应进入生成的 State（验证按需投影）
+  - {name: insured_id_number, type: str, description: 被保险人证件号（敏感，本流程不使用）}
+  - {name: bank_account, type: str, description: 领款账户（M3 立案才需要）}
+
+nodes:
+  cpic_s1:
+    execution_type: agent
+    reviewed: true
+    agent:
+      instruction: |
+        你是理赔接待员。从用户的话中识别诉求类型并抽取关键信息：
+        - intent：progress_query（查询已有理赔案件进度）、precheck（想知道能不能赔/理赔预审）、other（其他咨询，如材料清单）
+        - policy_no：保单号（形如 CPIC-xxxx，原样大写）；claim_id：理赔案件号（形如 CLM-xxxx）
+        - incident_type：accident（意外）或 illness（疾病）；visit_type：outpatient（门急诊）或 inpatient（住院）
+        - incident_date：出险/就诊日期，格式 YYYY-MM-DD
+        - hospital_name：就诊医院全称；total_amount：医疗费用总额（元，纯数字）
+        - social_insurance_settled：是否已经社保结算（true/false）
+      reads: []
+      writes: [intent, policy_no, claim_id, incident_type, visit_type, incident_date, hospital_name, total_amount, social_insurance_settled]
+  cpic_s2:
+    execution_type: rule
+    rule: {description: 按诉求类型分流（决策边）}
+  cpic_s3:
+    execution_type: api
+    api: {capability: cpic_core, operation_id: getClaim, path_params: {claim_id: claim_id}, result_field: claim}
+  cpic_s4:
+    execution_type: api
+    api: {capability: cpic_core, operation_id: getPolicy, path_params: {policy_no: policy_no}, result_field: policy}
+  cpic_s5:
+    execution_type: rule
+    rule:
+      description: 保单有效、出险日在保险期间内；疾病需过 90 天等待期，意外无等待期
+      assignments:
+        - {field: in_coverage, expr: 'policy["coverage_start"] <= coalesce(incident_date, today()) <= policy["coverage_end"]'}
+        - {field: waiting_days_required, expr: '0 if incident_type == "accident" else policy["waiting_period_days"]'}
+        - {field: days_since_effective, expr: 'days_between(policy["effective_date"], coalesce(incident_date, today()))'}
+        - {field: in_waiting_period, expr: 'days_since_effective < waiting_days_required'}
+        - field: precheck_status
+          expr: >-
+            "policy_inactive" if policy["status"] != "有效" else
+            ("not_in_coverage" if not in_coverage else
+            ("waiting_period" if in_waiting_period else "pending_hospital_check"))
+  cpic_s6:
+    execution_type: api
+    api: {capability: cpic_core, operation_id: checkHospital, query_params: {name: hospital_name}, result_field: hospital_check}
+  cpic_s7:
+    execution_type: rule
+    rule:
+      description: 扣除 1 万元年度免赔额；社保结算 100%，未结算 60%；超过免原件阈值需寄原件
+      assignments:
+        - {field: hospital_ok, expr: 'bool(hospital_check) and hospital_check["compliant"]'}
+        - {field: covered_base, expr: 'max(coalesce(total_amount, 0) - policy["annual_deductible"], 0)'}
+        - {field: payout_ratio, expr: 'policy["payout_ratio_with_social"] if social_insurance_settled else policy["payout_ratio_without_social"]'}
+        - {field: estimated_payout, expr: 'round(covered_base * payout_ratio, 2) if hospital_ok else 0'}
+        - {field: needs_original_docs, expr: 'coalesce(total_amount, 0) > policy["paperless_threshold"]'}
+        - {field: precheck_status, expr: '"hospital_not_compliant" if not hospital_ok else ("below_deductible" if covered_base <= 0 else "eligible")'}
+  cpic_s8:
+    execution_type: human
+    reviewed: true
+    human:
+      title: 请核对预审结论，确认后再告知客户
+      show_fields: [policy_no, incident_type, visit_type, incident_date, hospital_name, total_amount, estimated_payout, needs_original_docs]
+      decision_field: human_approved
+  cpic_s9:
+    execution_type: agent
+    reviewed: true
+    agent:
+      instruction: |
+        根据上下文给客户生成一段简洁、礼貌的中文答复（写入 reply）：
+        - 进度查询：说明案件状态、当前阶段、待补件清单与预计时效；api_outcomes 中为 not_found 时告知查无此案件并请核对案件号；
+        - 预审：依据 precheck_status 解释结论（policy_inactive 保单失效 / not_in_coverage 不在保险期间 / waiting_period 等待期内 /
+          hospital_not_compliant 医院不符合 / below_deductible 未超过 1 万元免赔额 / eligible 可申请），eligible 时给出预估赔付金额，
+          并提示 needs_original_docs 为 true 时需寄送发票与社保结算单原件；human_approved 为 false 时只说明“预审结论待人工复核”；
+        - 按 visit_type 给出材料清单（门急诊：病历、发票、检查报告、社保结算单；住院：入院记录、出院小结、发票及费用明细清单、检查报告）；
+        - 接口异常或查无保单时，请客户核对信息或拨打 95500。
+        预审结论仅供参考，以保险公司最终核赔为准。
+      reads: [intent, policy_no, claim_id, policy, claim, hospital_check, precheck_status, estimated_payout,
+              needs_original_docs, human_approved, visit_type, api_outcomes]
+      writes: [reply]
+
+edges:
+  cpic_s2->cpic_s3: {condition: 'intent == "progress_query" and bool(claim_id)'}
+  cpic_s2->cpic_s4: {condition: 'intent == "precheck" and bool(policy_no)'}
+  cpic_s2->cpic_s9: {default: true}
+  cpic_s5->cpic_s6: {condition: 'precheck_status == "pending_hospital_check"'}
+  cpic_s7->cpic_s8: {condition: 'estimated_payout > 0'}
