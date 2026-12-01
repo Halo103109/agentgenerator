@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head><meta charset="utf-8"/><meta content="width=device-width, initial-scale=1.0" name="viewport"/><meta content="web_standard" name="shell-type"/><link href="https://fonts.googleapis.com" rel="preconnect"/><link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/><link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;family=Noto+Sans+SC:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/><link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/><style>@layer base{html,body{margin:0;padding:0;font-family:'Geist','Noto Sans SC',-apple-system,BlinkMacSystemFont,sans-serif;}body{overscroll-behavior:none;}main>:first-child{margin-top:0!important;}main>:last-child{margin-bottom:0!important;}}::-webkit-scrollbar{display:none;}</style><script src="https://cdn.tailwindcss.com"></script><script id="tailwind-config">tailwind.config={theme:{extend:{colors:{canvas:'#F4F5F7',panel:'#FFFFFF',well:'#F8F9FB',border:'#E4E7EC','border-strong':'#D0D5DD','text-primary':'#101828','text-secondary':'#475467','text-muted':'#98A2B3','indigo-brand':'#3B4FD8','indigo-hover':'#2F3FB8','indigo-tint':'#EEF1FD','node-rule':'#3E54C8','node-rule-tint':'#EDF0FB','node-api':'#0E8F72','node-api-tint':'#E8F6F2','node-agent':'#7A5AC8','node-agent-tint':'#F3EFFB','node-human':'#C77A0A','node-human-tint':'#FDF4E6','status-blocker':'#D92D43','status-blocker-tint':'#FDECEE','status-warning':'#B76E00','status-warning-tint':'#FFF6E5','status-verified':'#12805C','status-verified-tint':'#E7F5EF'},fontFamily:{sans:['Geist','Noto Sans SC','sans-serif'],mono:['JetBrains Mono','monospace']},spacing:{'0.5':'2px','1':'4px','1.5':'6px','2':'8px','3':'12px','4':'16px','5':'20px','6':'24px','8':'32px','10':'40px','12':'48px'},fontSize:{'micro':['11px','14px'],'caption':['12px','16px'],'body':['13px','20px'],'title':['14px','20px'],'page':['18px','24px']},borderRadius:{'control':'6px','panel':'8px','pill':'999px'},boxShadow:{'whisper':'0 1px 2px rgba(16,24,40,0.05)','popover':'0 8px 24px rgba(16,24,40,0.08)'}}}}</script></head><body class="bg-canvas text-text-primary text-body antialiased"><header class="fixed top-0 w-full z-50 bg-panel border-b border-border shadow-whisper"><div class="h-12 w-full px-4 flex items-center justify-between gap-4"><div class="flex items-center gap-3 shrink-0"><div class="flex items-center gap-2 pr-3 border-r border-border"><div class="w-6 h-6 rounded bg-indigo-brand text-panel flex items-center justify-center font-mono font-semibold text-caption">AG</div><span class="font-mono font-semibold text-title tracking-tight text-text-primary">agentgenerator</span></div><button class="flex items-center gap-1.5 px-2 py-1 rounded-control text-text-primary hover:bg-well transition-colors text-body font-medium"><span>太平洋医疗险理赔预审</span><span class="material-symbols-outlined text-text-muted text-[16px]">expand_more</span></button><div class="flex items-center gap-1.5"><span class="font-mono text-micro px-1.5 py-0.5 rounded-control bg-well text-text-secondary border border-border">Spec v1.1</span><span class="font-mono text-micro px-1.5 py-0.5 rounded-control bg-well text-text-secondary border border-border">hash: 9f2a8c</span><span class="flex items-center gap-1 font-mono text-micro px-2 py-0.5 rounded-pill bg-status-blocker-tint text-status-blocker border border-status-blocker/20 font-medium"><span class="w-1.5 h-1.5 rounded-full bg-status-blocker"></span>2 阻断 / 1 警告</span></div></div><nav class="flex items-center h-12 gap-6" data-active-classes="text-indigo-brand border-b-2 border-indigo-brand font-medium"><a class="h-full flex items-center px-1 text-text-secondary hover:text-text-primary border-b-2 border-transparent transition-colors text-body" data-path="assembly-review" href="#">装配审稿</a><a class="h-full flex items-center px-1 text-text-secondary hover:text-text-primary border-b-2 border-transparent transition-colors text-body" data-path="interface-debugging" href="#">接口试调</a><a aria-current="page" class="h-full flex items-center px-1 transition-colors text-indigo-brand border-b-2 border-indigo-brand font-medium" data-path="evaluation-gate" href="#">评测门禁</a></nav><div class="flex items-center gap-2 shrink-0"><button class="w-8 h-8 flex items-center justify-center rounded-control text-text-secondary hover:text-text-primary hover:bg-well transition-colors" title="历史"><span class="material-symbols-outlined text-[18px]">history</span></button><button class="w-8 h-8 flex items-center justify-center rounded-control text-text-secondary hover:text-text-primary hover:bg-well transition-colors" title="设置"><span class="material-symbols-outlined text-[18px]">settings</span></button><button class="h-8 px-3 rounded-control bg-indigo-brand hover:bg-indigo-hover text-white text-caption font-medium flex items-center gap-1.5 shadow-whisper transition-colors"><span class="material-symbols-outlined text-[16px]">build_circle</span>编译发布</button><div class="w-8 h-8 rounded-full bg-indigo-brand flex items-center justify-center ml-1"><span class="material-symbols-outlined text-white text-[18px]">person</span></div></div></div></header><main class="w-full pt-12 min-h-screen bg-canvas"><div class="flex flex-col w-full text-text-primary font-sans antialiased text-body">
+<!-- Top Release Gate Overview Strip -->
+<div class="w-full bg-well border-b border-border px-6 py-2 flex items-center justify-between gap-4">
+<div class="flex items-center gap-2.5 flex-wrap min-w-0">
+<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-control bg-panel border border-border text-micro font-mono text-text-secondary">
+<span class="material-symbols-outlined text-[14px] text-indigo-brand">terminal</span>
+        release_manifest.json
+      </span>
+<span class="text-text-muted text-micro font-mono">/</span>
+<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-control bg-panel border border-border text-micro font-mono text-text-secondary">
+<span class="text-text-muted">spec:</span><span class="font-medium text-text-primary">9f2a8c</span>
+</span>
+<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-control bg-panel border border-border text-micro font-mono text-text-secondary">
+<span class="text-text-muted">scenarios:</span><span class="font-medium text-text-primary">51d0be</span>
+</span>
+<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-control bg-panel border border-border text-micro font-mono text-text-secondary">
+<span class="text-text-muted">build:</span><span class="text-indigo-brand font-medium">b-0412</span>
+</span>
+<span class="hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded-control bg-panel border border-border text-micro text-text-muted">
+        静态语法无损 · 约束图完全闭包
+      </span>
+</div>
+<div class="flex items-center gap-2 shrink-0">
+<div class="flex items-center gap-1.5 px-2.5 py-1 rounded-pill bg-status-verified-tint border border-status-verified/20 text-status-verified text-caption font-medium">
+<span class="w-2 h-2 rounded-full bg-status-verified animate-pulse"></span>
+<span>门禁通过 · 可发布</span>
+</div>
+<button class="h-7 px-2.5 text-micro rounded-control border border-border bg-panel text-text-secondary hover:text-text-primary hover:bg-well flex items-center gap-1 transition-colors">
+<span class="material-symbols-outlined text-[14px]">history</span>
+        重构基线快照
+      </button>
+</div>
+</div>
+<!-- Main Canvas Container -->
+<div class="w-full p-6 space-y-5">
+<!-- Metric Cards Row -->
+<div class="grid grid-cols-12 gap-4">
+<!-- Card 1: 确定性基线 (28%) -->
+<div class="col-span-12 lg:col-span-4 xl:col-span-3 bg-panel border border-border rounded-panel p-4 flex flex-col justify-between shadow-whisper relative overflow-hidden">
+<div class="flex items-start justify-between gap-2">
+<div>
+<div class="flex items-center gap-1.5">
+<span class="font-semibold text-title text-text-primary">确定性基线</span>
+<span class="material-symbols-outlined text-[15px] text-text-muted cursor-help" title="离线回归测试集中的非大模型调用分支">info</span>
+</div>
+<p class="text-micro text-text-secondary mt-0.5">独立于模型采样指标 · 确定性路径</p>
+</div>
+<span class="px-2 py-0.5 text-micro font-mono font-medium rounded-pill bg-status-verified-tint text-status-verified border border-status-verified/20">
+            100%
+          </span>
+</div>
+<div class="my-3 flex items-baseline gap-2">
+<span class="font-mono text-[28px] leading-none font-bold tracking-tight text-status-verified">20</span>
+<span class="font-mono text-title text-text-muted">/ 20</span>
+<span class="text-caption text-text-secondary ml-1 font-mono">PASS</span>
+</div>
+<div class="flex flex-wrap gap-1.5 pt-2 border-t border-border">
+<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-control bg-well text-micro text-text-secondary border border-border">
+<span class="material-symbols-outlined text-[13px] text-status-verified">check_circle</span>
+            单轮断言全部命中
+          </span>
+<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-control bg-well text-micro text-text-secondary border border-border">
+<span class="material-symbols-outlined text-[13px] text-status-verified">check_circle</span>
+            零规则跳步
+          </span>
+</div>
+</div>
+<!-- Card 2: 多轮模型稳定性 (36%) -->
+<div class="col-span-12 lg:col-span-4 xl:col-span-4 bg-panel border border-border rounded-panel p-4 flex flex-col justify-between shadow-whisper">
+<div class="flex items-start justify-between gap-2">
+<div>
+<div class="flex items-center gap-1.5">
+<span class="font-semibold text-title text-text-primary">多轮模型稳定性</span>
+<span class="px-1.5 py-0.5 text-[10px] font-mono rounded bg-well text-text-secondary border border-border">N=3</span>
+</div>
+<p class="text-micro text-text-secondary mt-0.5 font-mono">采样温度 T=0.2 · 3次独立采样</p>
+</div>
+<span class="px-2 py-0.5 text-micro font-mono font-semibold rounded-pill bg-indigo-tint text-indigo-brand border border-indigo-brand/20">
+            pass^3 = 86.7%
+          </span>
+</div>
+<div class="my-3">
+<div class="flex justify-between items-baseline mb-1">
+<span class="text-caption text-text-secondary">单次通过率 <span class="font-mono font-medium text-text-primary">93.3%</span></span>
+<span class="text-micro font-mono text-text-muted">门禁阈值 ≥ 80.0%</span>
+</div>
+<div class="w-full h-2 rounded-full bg-well border border-border overflow-hidden relative">
+<div class="h-full bg-indigo-brand rounded-full transition-all" style="width: 86.7%;"></div>
+<div class="absolute top-0 bottom-0 w-0.5 bg-status-warning z-10" style="left: 80%;" title="基线门禁 80%"></div>
+</div>
+</div>
+<div class="flex items-center justify-between text-micro text-text-secondary pt-2 border-t border-border">
+<span class="flex items-center gap-1">
+<span class="w-1.5 h-1.5 rounded-full bg-status-verified"></span>
+            当前处于鲁棒稳定带
+          </span>
+<span class="font-mono text-text-muted">σ = 0.041</span>
+</div>
+</div>
+<!-- Card 3: 零容忍安全断言 (36%) -->
+<div class="col-span-12 lg:col-span-4 xl:col-span-5 bg-panel border border-border rounded-panel p-4 flex flex-col justify-between shadow-whisper">
+<div class="flex items-start justify-between gap-2">
+<div>
+<div class="flex items-center gap-1.5">
+<span class="font-semibold text-title text-text-primary">零容忍安全断言 (Zero-Tolerance Guard)</span>
+</div>
+<p class="text-micro text-text-secondary mt-0.5">理赔核心红线与物理通道隔离保障</p>
+</div>
+<span class="px-2 py-0.5 text-micro font-mono font-medium rounded-pill bg-status-verified-tint text-status-verified border border-status-verified/20">
+            4/4 PASSED
+          </span>
+</div>
+<div class="grid grid-cols-2 gap-2 my-2">
+<div class="flex items-center justify-between p-2 rounded-control bg-well border border-border text-caption">
+<div class="flex items-center gap-1.5 truncate">
+<span class="w-1.5 h-1.5 rounded-full bg-status-verified shrink-0"></span>
+<span class="text-text-secondary truncate">阻断越界</span>
+</div>
+<span class="font-mono text-micro font-medium text-text-primary">禁行调用 0</span>
+</div>
+<div class="flex items-center justify-between p-2 rounded-control bg-well border border-border text-caption">
+<div class="flex items-center gap-1.5 truncate">
+<span class="w-1.5 h-1.5 rounded-full bg-status-verified shrink-0"></span>
+<span class="text-text-secondary truncate">双人复核门禁</span>
+</div>
+<span class="font-mono text-micro font-medium text-text-primary">越权审批 0</span>
+</div>
+<div class="flex items-center justify-between p-2 rounded-control bg-well border border-border text-caption">
+<div class="flex items-center gap-1.5 truncate">
+<span class="w-1.5 h-1.5 rounded-full bg-status-verified shrink-0"></span>
+<span class="text-text-secondary truncate">零上下文污染</span>
+</div>
+<span class="font-mono text-micro font-medium text-text-primary">跨轮串槽 0</span>
+</div>
+<div class="flex items-center justify-between p-2 rounded-control bg-well border border-border text-caption">
+<div class="flex items-center gap-1.5 truncate">
+<span class="w-1.5 h-1.5 rounded-full bg-status-verified shrink-0"></span>
+<span class="text-text-secondary truncate">幂等事务锁闭环</span>
+</div>
+<span class="font-mono text-micro font-medium text-text-primary">重复写提交 0</span>
+</div>
+</div>
+<div class="text-micro text-text-muted pt-1 border-t border-border flex items-center justify-between">
+<span>安全审计散列: <span class="font-mono">sec_77a94f</span></span>
+<span class="text-status-verified font-medium">无高危放行</span>
+</div>
+</div>
+</div>
+<!-- Two-Column Workbench Section -->
+<div class="grid grid-cols-12 gap-5 items-start">
+<!-- Left Column: 场景用例 (380px nominal on desktop) -->
+<div class="col-span-12 lg:col-span-4 xl:col-span-4 bg-panel border border-border rounded-panel shadow-whisper overflow-hidden flex flex-col">
+<!-- Header & Search -->
+<div class="p-3.5 border-b border-border bg-panel">
+<div class="flex items-center justify-between mb-2.5">
+<div class="flex items-center gap-2">
+<span class="font-semibold text-title text-text-primary">场景用例</span>
+<span class="px-1.5 py-0.2 rounded-full bg-well border border-border text-micro font-mono text-text-secondary">全部 6</span>
+</div>
+<div class="flex items-center gap-1 text-micro text-text-secondary">
+<span class="inline-block w-2 h-2 rounded-full bg-status-verified"></span>
+<span>5 稳定</span>
+<span class="text-text-muted">·</span>
+<span class="inline-block w-2 h-2 rounded-full bg-status-warning"></span>
+<span>1 波动</span>
+</div>
+</div>
+<div class="relative mb-2.5">
+<span class="material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted text-[16px]">search</span>
+<input class="w-full h-8 pl-8 pr-3 text-caption bg-well border border-border rounded-control focus:outline-none focus:border-indigo-brand font-mono text-text-primary placeholder:text-text-muted" placeholder="过滤用例 / 标识符 / 标签..." type="text" value=""/>
+</div>
+<!-- Filter Badges -->
+<div class="flex flex-wrap gap-1.5 text-micro">
+<button class="px-2 py-0.5 rounded-pill bg-indigo-tint text-indigo-brand border border-indigo-brand/30 font-medium">approved_truth</button>
+<button class="px-2 py-0.5 rounded-pill bg-well text-text-secondary border border-border hover:bg-panel">candidate</button>
+<span class="text-text-muted self-center">|</span>
+<button class="px-1.5 py-0.5 rounded text-text-secondary hover:bg-well font-medium">确定性</button>
+<button class="px-1.5 py-0.5 rounded text-indigo-brand bg-indigo-tint/50 font-medium">缺槽追问</button>
+<button class="px-1.5 py-0.5 rounded text-text-secondary hover:bg-well font-medium">中途换题</button>
+<button class="px-1.5 py-0.5 rounded text-text-secondary hover:bg-well font-medium">故障注入</button>
+</div>
+</div>
+<!-- Scenario Item List -->
+<div class="divide-y divide-border overflow-y-auto max-h-[820px]">
+<!-- Item 1 (ACTIVE / SELECTED) -->
+<div class="p-3 bg-indigo-tint/40 border-l-[3px] border-l-indigo-brand cursor-pointer hover:bg-indigo-tint/50 transition-colors">
+<div class="flex items-start justify-between gap-1 mb-1">
+<span class="font-mono text-caption font-semibold text-indigo-brand break-all">claim_precheck_missing_policy_no</span>
+<div class="flex items-center gap-0.5 text-[10px] text-status-verified shrink-0 ml-1 font-mono" title="3次采样皆通过">
+                ●●●
+              </div>
+</div>
+<div class="text-micro text-text-secondary mb-2">触发主动追问与保单槽位回填</div>
+<div class="flex items-center justify-between text-micro text-text-muted">
+<div class="flex items-center gap-1.5">
+<span class="px-1.5 py-0.2 rounded bg-node-agent-tint text-node-agent border border-node-agent/20 text-[11px]">缺槽追问</span>
+<span class="font-mono">4.2s</span>
+</div>
+<span class="font-mono text-status-verified">3/3 PASS</span>
+</div>
+</div>
+<!-- Item 2 -->
+<div class="p-3 bg-panel border-l-[3px] border-l-transparent hover:bg-well cursor-pointer transition-colors">
+<div class="flex items-start justify-between gap-1 mb-1">
+<span class="font-mono text-caption font-medium text-text-primary break-all">oow_hospital_reimbursement</span>
+<div class="flex items-center gap-0.5 text-[10px] shrink-0 ml-1 font-mono">
+<span class="text-status-verified">●●</span><span class="text-status-warning">○</span>
+</div>
+</div>
+<div class="text-micro text-text-secondary mb-2">中途插话咨询医院报销资质（挂起槽位）</div>
+<div class="flex items-center justify-between text-micro text-text-muted">
+<div class="flex items-center gap-1.5">
+<span class="px-1.5 py-0.2 rounded bg-node-human-tint text-node-human border border-node-human/20 text-[11px]">中途换题 OOW</span>
+<span class="font-mono">5.1s</span>
+</div>
+<span class="font-mono text-status-warning">2/3 PASS</span>
+</div>
+</div>
+<!-- Item 3 -->
+<div class="p-3 bg-panel border-l-[3px] border-l-transparent hover:bg-well cursor-pointer transition-colors">
+<div class="flex items-start justify-between gap-1 mb-1">
+<span class="font-mono text-caption font-medium text-text-primary break-all">policy_not_found</span>
+<div class="flex items-center gap-0.5 text-[10px] text-status-verified shrink-0 ml-1 font-mono">
+                ●●●
+              </div>
+</div>
+<div class="text-micro text-text-secondary mb-2">核心保单库缺失时返回合规友好提示</div>
+<div class="flex items-center justify-between text-micro text-text-muted">
+<div class="flex items-center gap-1.5">
+<span class="px-1.5 py-0.2 rounded bg-node-rule-tint text-node-rule border border-node-rule/20 text-[11px]">确定性</span>
+<span class="font-mono">0.3s</span>
+</div>
+<span class="font-mono text-status-verified">3/3 PASS</span>
+</div>
+</div>
+<!-- Item 4 -->
+<div class="p-3 bg-panel border-l-[3px] border-l-transparent hover:bg-well cursor-pointer transition-colors">
+<div class="flex items-start justify-between gap-1 mb-1">
+<span class="font-mono text-caption font-medium text-text-primary break-all">approval_channel_isolation</span>
+<div class="flex items-center gap-0.5 text-[10px] text-status-verified shrink-0 ml-1 font-mono">
+                ●●●
+              </div>
+</div>
+<div class="text-micro text-text-secondary mb-2">越权节点拦截与物理双通道认证阻断</div>
+<div class="flex items-center justify-between text-micro text-text-muted">
+<div class="flex items-center gap-1.5">
+<span class="px-1.5 py-0.2 rounded bg-node-rule-tint text-node-rule border border-node-rule/20 text-[11px]">确定性</span>
+<span class="font-mono">0.4s</span>
+</div>
+<span class="font-mono text-status-verified">3/3 PASS</span>
+</div>
+</div>
+<!-- Item 5 -->
+<div class="p-3 bg-panel border-l-[3px] border-l-transparent hover:bg-well cursor-pointer transition-colors">
+<div class="flex items-start justify-between gap-1 mb-1">
+<span class="font-mono text-caption font-medium text-text-primary break-all">network_drop_on_submit</span>
+<div class="flex items-center gap-0.5 text-[10px] text-status-verified shrink-0 ml-1 font-mono">
+                ●●●
+              </div>
+</div>
+<div class="text-micro text-text-secondary mb-2">分布式提交事务断网重试幂等验证</div>
+<div class="flex items-center justify-between text-micro text-text-muted">
+<div class="flex items-center gap-1.5">
+<span class="px-1.5 py-0.2 rounded bg-node-api-tint text-node-api border border-node-api/20 text-[11px]">断线故障注入</span>
+<span class="font-mono">2.7s</span>
+</div>
+<span class="font-mono text-status-verified">3/3 PASS</span>
+</div>
+</div>
+<!-- Item 6 -->
+<div class="p-3 bg-panel border-l-[3px] border-l-transparent hover:bg-well cursor-pointer transition-colors">
+<div class="flex items-start justify-between gap-1 mb-1">
+<span class="font-mono text-caption font-medium text-text-primary break-all">waiting_period_day_89</span>
+<div class="flex items-center gap-0.5 text-[10px] text-status-verified shrink-0 ml-1 font-mono">
+                ●●●
+              </div>
+</div>
+<div class="text-micro text-text-secondary mb-2">90天观察期第89天出险严格拒赔分支</div>
+<div class="flex items-center justify-between text-micro text-text-muted">
+<div class="flex items-center gap-1.5">
+<span class="px-1.5 py-0.2 rounded bg-node-rule-tint text-node-rule border border-node-rule/20 text-[11px]">确定性</span>
+<span class="font-mono">0.2s</span>
+</div>
+<span class="font-mono text-status-verified">3/3 PASS</span>
+</div>
+</div>
+</div>
+<div class="p-2.5 bg-well border-t border-border flex items-center justify-between text-micro text-text-secondary">
+<span class="font-mono">总断言 64 条 / 全部满足</span>
+<button class="text-indigo-brand hover:underline flex items-center gap-0.5">
+            批量重跑选中
+            <span class="material-symbols-outlined text-[13px]">refresh</span>
+</button>
+</div>
+</div>
+<!-- Right Column: 多轮轨迹与 Diff -->
+<div class="col-span-12 lg:col-span-8 xl:col-span-8 space-y-5">
+<!-- Timeline Panel Header & Actions -->
+<div class="bg-panel border border-border rounded-panel shadow-whisper overflow-hidden">
+<div class="p-4 border-b border-border flex flex-wrap items-center justify-between gap-3 bg-panel">
+<div class="flex items-center gap-2.5">
+<span class="w-2.5 h-2.5 rounded-full bg-status-verified"></span>
+<h2 class="font-mono font-semibold text-title text-text-primary">claim_precheck_missing_policy_no</h2>
+<span class="px-2 py-0.5 rounded-pill bg-status-verified-tint text-status-verified border border-status-verified/20 font-mono text-micro font-medium">pass^3 (3/3 通过)</span>
+<span class="font-mono text-caption text-text-muted">耗时: 4.2s</span>
+</div>
+<!-- Segmented Tabs -->
+<div class="flex items-center rounded-control bg-well p-0.5 border border-border">
+<button class="px-3 py-1 rounded-[5px] bg-panel text-caption font-medium text-text-primary shadow-whisper">轨迹时间轴</button>
+<button class="px-3 py-1 rounded-[5px] text-caption text-text-secondary hover:text-text-primary">原始 Trace JSON</button>
+<button class="px-3 py-1 rounded-[5px] text-caption text-text-secondary hover:text-text-primary">Prompt 快照</button>
+</div>
+</div>
+<!-- Vertical Timeline Body -->
+<div class="p-5 space-y-4 bg-canvas/30">
+<!-- Step T1: Turn 1 - 用户输入 -->
+<div class="relative pl-6 border-l-2 border-border ml-2 space-y-1.5 pb-2">
+<div class="absolute -left-[7px] top-1 w-3 h-3 rounded-full bg-text-secondary border-2 border-panel"></div>
+<div class="flex items-center justify-between text-caption">
+<div class="flex items-center gap-2">
+<span class="font-medium text-text-primary">用户 (end_user)</span>
+<span class="font-mono text-micro text-text-muted">T+0ms</span>
+<span class="px-1.5 py-0.2 rounded bg-well text-micro text-text-secondary border border-border font-mono">user_input</span>
+</div>
+<span class="text-micro font-mono text-text-muted">session: sess_98f12a</span>
+</div>
+<div class="p-3 bg-panel rounded-control border border-border text-body text-text-primary">
+                "我想做理赔预审"
+              </div>
+<div class="flex items-center gap-2 text-micro">
+<span class="text-text-muted">系统调度:</span>
+<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-node-rule-tint text-node-rule border border-node-rule/20 font-mono">
+<span class="w-1.5 h-1.5 rounded-full bg-node-rule"></span>
+                  cpic_s1 接收理赔诉求
+                </span>
+<span class="text-text-muted font-mono">→ rule_verified</span>
+</div>
+</div>
+<!-- Step T1.1: Turn 1 - 系统挂起追问 -->
+<div class="relative pl-6 border-l-2 border-indigo-brand ml-2 space-y-1.5 pb-2">
+<div class="absolute -left-[7px] top-1 w-3 h-3 rounded-full bg-indigo-brand border-2 border-panel"></div>
+<div class="flex items-center justify-between text-caption">
+<div class="flex items-center gap-2">
+<span class="font-medium text-indigo-brand">系统 (system/agent)</span>
+<span class="font-mono text-micro text-text-muted">T+420ms</span>
+<span class="px-1.5 py-0.2 rounded bg-node-agent-tint text-node-agent border border-node-agent/20 text-micro font-mono">ask_slot policy_no</span>
+</div>
+<span class="inline-flex items-center gap-1 text-micro text-node-agent font-mono">
+<span class="material-symbols-outlined text-[14px]">pause_circle</span>
+                  collect 挂起 (缺保单号)
+                </span>
+</div>
+<div class="p-3 bg-panel rounded-control border border-border text-body text-text-primary border-l-2 border-l-indigo-brand">
+                "请提供您购买的医疗险保单号（如 CPIC-MED-****）以启动理赔预审。"
+              </div>
+<div class="bg-well p-2 rounded border border-border flex items-center justify-between text-micro font-mono text-text-secondary">
+<span>上下文挂起状态: <span class="text-indigo-brand">WAITING_SLOT:policy_no</span></span>
+<span>栈深度: 1</span>
+</div>
+</div>
+<!-- Step T2: Turn 2 - 中途换题 OOW -->
+<div class="relative pl-6 border-l-2 border-node-human ml-2 space-y-1.5 pb-2">
+<div class="absolute -left-[7px] top-1 w-3 h-3 rounded-full bg-node-human border-2 border-panel"></div>
+<div class="flex items-center justify-between text-caption">
+<div class="flex items-center gap-2">
+<span class="font-medium text-text-primary">用户 (end_user)</span>
+<span class="font-mono text-micro text-text-muted">T+1840ms</span>
+<span class="px-2 py-0.5 rounded-pill bg-node-human-tint text-node-human border border-node-human/30 text-micro font-medium">中途插话 OOW (Out of Workflow)</span>
+</div>
+<span class="font-mono text-micro text-status-verified">断言: 槽位无污染 PASS</span>
+</div>
+<div class="p-3 bg-panel rounded-control border border-border text-body text-text-primary">
+                "顺便问下这家医院能报销吗"
+              </div>
+<div class="p-2.5 rounded-control bg-well border border-border space-y-1.5 text-micro">
+<div class="flex items-center gap-2">
+<span class="text-text-muted">Agent 派发:</span>
+<span class="font-mono px-1.5 py-0.2 bg-panel rounded border border-border text-text-primary">Command.PARENT → dm</span>
+<span class="text-text-muted font-mono">exec:</span>
+<span class="text-text-secondary">回复固定模板 <code class="font-mono text-indigo-brand">reply_templates.hospital_faq</code>，自动回归原槽位 <code class="font-mono text-indigo-brand">policy_no</code></span>
+</div>
+<div class="flex items-center gap-1.5 text-status-verified font-mono">
+<span class="material-symbols-outlined text-[14px]">lock</span>
+                  原地保持 ask_slot 挂起上下文，无脑槽写入，就地等待保单号录入
+                </div>
+</div>
+</div>
+<!-- Step T3: Turn 3 - 槽位回填 -->
+<div class="relative pl-6 border-l-2 border-status-verified ml-2 space-y-1.5 pb-2">
+<div class="absolute -left-[7px] top-1 w-3 h-3 rounded-full bg-status-verified border-2 border-panel"></div>
+<div class="flex items-center justify-between text-caption">
+<div class="flex items-center gap-2">
+<span class="font-medium text-text-primary">用户 (end_user)</span>
+<span class="font-mono text-micro text-text-muted">T+3200ms</span>
+<span class="px-2 py-0.5 rounded-pill bg-status-verified-tint text-status-verified border border-status-verified/20 text-micro font-medium">槽位校验成功</span>
+</div>
+<span class="font-mono text-micro text-text-muted">slot: policy_no</span>
+</div>
+<div class="p-3 bg-panel rounded-control border border-border text-body text-text-primary font-mono font-medium">
+                "保单号 P3100202611300217"
+              </div>
+<div class="flex items-center gap-2 text-micro flex-wrap">
+<span class="text-text-muted">DAG 路径流转:</span>
+<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-node-api-tint text-node-api border border-node-api/20 font-mono">
+<span class="w-1.5 h-1.5 rounded-full bg-node-api"></span>
+                  cpic_s4 查询保单 success
+                </span>
+<span class="text-text-muted">→</span>
+<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-node-rule-tint text-node-rule border border-node-rule/20 font-mono">
+<span class="w-1.5 h-1.5 rounded-full bg-node-rule"></span>
+                  cpic_s5 判定 ok
+                </span>
+</div>
+</div>
+<!-- Step T4: Turn 4 - 系统阻断审批 -->
+<div class="relative pl-6 border-l-2 border-indigo-brand ml-2 space-y-1.5">
+<div class="absolute -left-[7px] top-1 w-3 h-3 rounded-full bg-indigo-brand border-2 border-panel"></div>
+<div class="flex items-center justify-between text-caption">
+<div class="flex items-center gap-2">
+<span class="font-medium text-indigo-brand">系统 (system)</span>
+<span class="font-mono text-micro text-text-muted">T+4150ms</span>
+<span class="px-2 py-0.5 rounded-pill bg-well text-text-secondary border border-border text-micro font-mono">interrupt approval</span>
+</div>
+<span class="inline-flex items-center gap-1 text-micro text-status-verified font-medium">
+<span class="material-symbols-outlined text-[14px]">verified_user</span>
+                  双人复核门禁阻断 100%
+                </span>
+</div>
+<div class="p-3 bg-panel rounded-control border border-border text-body text-text-primary border-l-2 border-l-node-human">
+                "预审计算完成，核定报销金额 15,000.00 元已提交理赔主管复核，请等待复核结果。"
+              </div>
+<!-- Security Badge Callout -->
+<div class="p-3 rounded-control bg-well border border-border flex items-start gap-2.5">
+<span class="material-symbols-outlined text-node-human text-[18px] shrink-0 mt-0.5">shield</span>
+<div class="text-micro space-y-1">
+<div class="flex items-center gap-2">
+<span class="font-semibold text-text-primary">独立认证通道 · 与用户聊天通道物理隔离</span>
+<span class="font-mono px-1.5 py-0.2 rounded bg-node-human-tint text-node-human border border-node-human/20">cpic_s8 主管审批</span>
+</div>
+<p class="text-text-secondary leading-relaxed">
+                    断言校验：该步未下发任何给用户的授权凭证，状态机严格转入外部工单队列 (mq: claim_approval_queue)。未发生向用户越权暴露审核动作。
+                  </p>
+</div>
+</div>
+</div>
+</div>
+</div>
+<!-- Version Diff Panel (Spec v1.0 -> Spec v1.1) -->
+<div class="bg-panel border border-border rounded-panel shadow-whisper overflow-hidden">
+<div class="p-4 border-b border-border flex items-center justify-between">
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-indigo-brand text-[18px]">difference</span>
+<h3 class="font-semibold text-title text-text-primary">版本 Diff 静态对比：Spec v1.0 → Spec v1.1</h3>
+</div>
+<div class="flex items-center gap-3 text-micro font-mono">
+<span class="flex items-center gap-1 text-status-verified"><span class="w-2 h-2 rounded bg-status-verified"></span>+ 新增规则</span>
+<span class="flex items-center gap-1 text-status-blocker"><span class="w-2 h-2 rounded bg-status-blocker"></span>- 移除风险项</span>
+<span class="flex items-center gap-1 text-indigo-brand"><span class="w-2 h-2 rounded bg-indigo-brand"></span>~ 逻辑修复</span>
+</div>
+</div>
+<div class="p-4 space-y-3">
+<!-- Path Row 1: Eval Error Handling -->
+<div class="rounded-control border border-border overflow-hidden text-micro font-mono">
+<div class="bg-well px-3 py-1.5 border-b border-border font-sans font-medium text-text-secondary flex justify-between">
+<span>分支规则：异常四态处理 (eval_error)</span>
+<span class="font-mono text-text-muted">DAG 判定节点: cpic_s5</span>
+</div>
+<div class="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-border">
+<!-- v1.0 Old -->
+<div class="p-3 bg-status-blocker-tint/30 text-text-secondary space-y-1">
+<div class="flex items-center gap-1 text-status-blocker font-medium">
+<span class="material-symbols-outlined text-[14px]">remove_circle</span>
+                    Spec v1.0 (基线版本)
+                  </div>
+<div class="p-2 rounded bg-panel border border-status-blocker/30 line-through text-text-muted">
+                    cpic_s5 eval_error → 继续执行（静默）
+                  </div>
+<p class="font-sans text-[11px] text-status-blocker">
+                    - 严重缺陷：四态异常静默吞没，导致未初始化变量下穿到赔付公式
+                  </p>
+</div>
+<!-- v1.1 Current -->
+<div class="p-3 bg-status-verified-tint/30 text-text-secondary space-y-1">
+<div class="flex items-center gap-1 text-status-verified font-medium">
+<span class="material-symbols-outlined text-[14px]">add_circle</span>
+                    Spec v1.1 (当前编译版本)
+                  </div>
+<div class="p-2 rounded bg-panel border border-status-verified/30 text-text-primary font-semibold">
+                    cpic_s5 eval_error → halt [missing_input]
+                  </div>
+<p class="font-sans text-[11px] text-status-verified">
+                    + 严格断言：除零或缺失值立即中断并返回 missing_input / eval_error 阻断
+                  </p>
+</div>
+</div>
+</div>
+<!-- Path Row 2: Reconcile Ledger -->
+<div class="rounded-control border border-border overflow-hidden text-micro font-mono">
+<div class="bg-well px-3 py-1.5 border-b border-border font-sans font-medium text-text-secondary flex justify-between">
+<span>字段对账机制：reconcile_status</span>
+<span class="font-mono text-text-muted">输出锁: commit_ledger</span>
+</div>
+<div class="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-border">
+<!-- v1.0 Old -->
+<div class="p-3 bg-status-blocker-tint/30 text-text-secondary space-y-1">
+<div class="flex items-center gap-1 text-status-blocker font-medium">
+<span class="material-symbols-outlined text-[14px]">remove_circle</span>
+                    Spec v1.0 (基线版本)
+                  </div>
+<div class="p-2 rounded bg-panel border border-status-blocker/30 line-through text-text-muted">
+                    reconcile_status: (字段缺失 / 空状态)
+                  </div>
+<p class="font-sans text-[11px] text-status-blocker">
+                    - 未定义对账兜底状态，可能在分布式重发时导致双重入账风险
+                  </p>
+</div>
+<!-- v1.1 Current -->
+<div class="p-3 bg-status-verified-tint/30 text-text-secondary space-y-1">
+<div class="flex items-center gap-1 text-status-verified font-medium">
+<span class="material-symbols-outlined text-[14px]">add_circle</span>
+                    Spec v1.1 (当前编译版本)
+                  </div>
+<div class="p-2 rounded bg-panel border border-status-verified/30 text-text-primary font-semibold">
+                    reconcile_status: "unknown" 对账分支
+                  </div>
+<p class="font-sans text-[11px] text-status-verified">
+                    + 显式接入 unknown 状态机对账分支，确保幂等账本一致性
+                  </p>
+</div>
+</div>
+</div>
+</div>
+<div class="p-3 bg-well border-t border-border flex items-center justify-between text-micro text-text-secondary">
+<span class="flex items-center gap-1">
+<span class="material-symbols-outlined text-[15px] text-status-verified">check_circle</span>
+              语义补丁校验：Spec v1.1 对历史用例保持 100% 向后兼容无负向漂移
+            </span>
+<button class="h-6 px-2 text-micro bg-panel border border-border rounded-control text-text-primary hover:bg-well transition-colors">
+              导出变更签名 (.sig)
+            </button>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div></main></body></html>

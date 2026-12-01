@@ -187,9 +187,6 @@ def summarize_gaps(report: GapReport, *, limit: int = 8, node_id: str | None = N
             shown += 1
     if len(gaps) > shown:
         lines.append(f"……还有 {len(gaps) - shown} 项，见右侧“缺口清单”。")
-    corr = report.correction
-    if corr.degraded:
-        lines.append(f"📉 {corr.message}")
     dev_open = [g for g in gaps if g.owner_role == "dev" and not g.ticket_id]
     if any(g.code == "api_binding_missing" for g in gaps):
         lines.append("建议下一步：在顶部填好 OpenAPI 地址，点“一键 AI 预填”自动绑定接口与参数。")
@@ -337,7 +334,7 @@ _LLM_SYSTEM = (
     "- {\"op\": \"update_node_config\", \"node_id\": ..., \"name\"?: ..., \"reviewed\"?: true, "
     "\"api\"?: {\"timeout_s\"?, \"path_params\"?, \"query_params\"?, \"result_field\"?}, "
     "\"agent\"?: {\"instruction\"?, \"reads\"?, \"writes\"?}, \"human\"?: {\"title\"?, \"show_fields\"?}, "
-    "\"rule\"?: {\"assignments\"?: [{\"field\", \"expr\"}], \"description\"?}}\n"
+    "\"rule\"?: {\"assignments\"?: [{\"field\", \"expr\", \"nullable\"?, \"on_error\"?: \"halt\"|\"set_null\"}], \"description\"?, \"on_error\"?}}\n"
     "- {\"op\": \"update_edge\", \"edge_id\": ..., \"condition\"?: \"安全表达式\", \"is_default\"?: bool}\n"
     "- {\"op\": \"update_bot_profile\", \"display_name\"?, \"profile\"?, \"boundaries\"?: [..]}\n"
     "- {\"op\": \"upsert_state_field\", \"state_field\": {\"name\": ..., \"type\": \"str|int|float|bool|date|dict|list|any\", \"description\"?: ...}}\n"

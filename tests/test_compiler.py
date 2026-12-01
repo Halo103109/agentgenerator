@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import json
+import sys
 
 import pytest
 from langgraph.checkpoint.memory import MemorySaver
@@ -52,14 +53,20 @@ def test_generated_package_layout(compiled_cpic):
 
 
 def test_agent_dir_has_zero_private_dependencies(compiled_cpic):
-    allowed_roots = {"langgraph", "httpx", "typing", "dataclasses", "os", "operator", "ast", "json", "re",
-                     "time", "hashlib", "datetime", "functools", "urllib", "__future__"}
+    """与生成包自带烟雾测试 / CI 门禁同一套严格白名单（compiler/import_guard.py）。"""
+    from agentgenerator.compiler.import_guard import CORE_THIRD_PARTY, check_package, format_violations
+
+    assert check_package(compiled_cpic.output_dir) == [], format_violations(check_package(compiled_cpic.output_dir))
+    third_party = set()
     for path in compiled_cpic.agent_dir.rglob("*.py"):
         roots = {name.split(".")[0] for name in _imports(path)}
-        assert "agentgenerator" not in roots, path
-        assert roots <= allowed_roots, (path, roots - allowed_roots)
-        # 也不能通过 importlib / __import__ 动态引用
-        assert "importlib" not in roots and "__import__(" not in path.read_text(encoding="utf-8"), path
+        assert "agentgenerator" not in roots and "importlib" not in roots, path
+        third_party |= roots - set(sys.stdlib_module_names) - {"agent"}
+    assert third_party <= CORE_THIRD_PARTY, third_party
+    # 生成包自带的门禁与平台门禁是同一份源码
+    vendored = (compiled_cpic.output_dir / "tests" / "_import_guard.py").read_text(encoding="utf-8")
+    from agentgenerator.compiler import import_guard
+    assert vendored.endswith(open(import_guard.__file__, encoding="utf-8").read())
 
 
 def test_no_secret_values_in_generated_code(compiled_cpic):

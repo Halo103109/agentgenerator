@@ -171,6 +171,8 @@ def op_label(spec: AgentSpec, op: Any) -> str:
                 bits.append(f"规则赋值 {len(op.rule.assignments)} 条")
             if op.rule.description is not None:
                 bits.append("规则说明")
+            if op.rule.on_error is not None:
+                bits.append(f"规则异常策略 {op.rule.on_error}")
         if op.agent is not None:
             for key, label in (("instruction", "提示词"), ("reads", "读取字段"), ("writes", "写入字段"),
                                ("max_attempts", "最大尝试次数")):
@@ -568,9 +570,11 @@ def _merge_config(cfg: str, current: dict[str, Any] | None, changes: dict[str, A
             for a in changes["assignments"]:
                 _check_writable_field_name(a.field, "规则赋值")
                 _check_expr(a.expr, f"规则 {a.field} 的")
-            data["assignments"] = [a.model_dump() for a in changes["assignments"]]
+            data["assignments"] = [a.model_dump(exclude_none=True) for a in changes["assignments"]]
         if changes.get("description") is not None:
             data["description"] = changes["description"]
+        if changes.get("on_error") is not None:
+            data["on_error"] = changes["on_error"]
         return data
     if cfg == "api":
         if not data and not (changes.get("capability") and changes.get("operation_id")):
@@ -699,7 +703,10 @@ def _describe_config(node: SpecNode) -> list[str]:
         items.append(f"超时 {a.timeout_s:g} 秒")
         return items
     if et is ExecutionType.rule and node.rule:
-        return [f"规则赋值 {x.field} = {x.expr}" for x in node.rule.assignments] or ["规则（无赋值，仅分流）"]
+        rule = node.rule
+        return [f"规则赋值 {x.field} = {x.expr}" + ("（可空）" if x.nullable else "")
+                + (f"（异常策略 {rule.effective_on_error(x)}）" if rule.effective_on_error(x) != "halt" else "")
+                for x in rule.assignments] or ["规则（无赋值，仅分流）"]
     if et is ExecutionType.agent and node.agent:
         return ["Agent 提示词", f"读取 {node.agent.reads or '—'}", f"写入 {node.agent.writes or '—'}"]
     if et is ExecutionType.human and node.human:

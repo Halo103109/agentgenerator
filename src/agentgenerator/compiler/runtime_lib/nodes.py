@@ -32,7 +32,16 @@ __all__ = [
     "payload_hash",
     "outbound_policy",
     "RouteEvaluationError",
+    "RuleEvaluationError",
+    "RULE_STATUSES",
+    "evaluate_assignment",
+    "business_clock",
 ]
+
+# Rule 节点四态语义：ok（非空有效值）/ null_allowed（结果为空且声明 nullable）/
+# missing_input（上游输入缺失导致无法求值，或未声明 nullable 却得到空值）/ eval_error（除零、类型、缺键、非法日期……）
+RULE_STATUSES = ("ok", "null_allowed", "missing_input", "eval_error")
+ON_ERROR_POLICIES = ("halt", "set_null")
 
 
 class RouteEvaluationError(RuntimeError):
@@ -43,6 +52,49 @@ class RouteEvaluationError(RuntimeError):
         self.details = {"error": "route_evaluation_failed", "node_id": node_id, "edge_id": edge_id,
                         "condition": condition, "reason": reason}
         super().__init__(f"节点 {node_id} 的决策边 {edge_id} 条件 `{condition}` 求值失败: {reason}")
+
+
+class RuleEvaluationError(RuntimeError):
+    """规则赋值求值失败且策略为 ``halt``（默认）。Fail-Closed：中断运行，下游决策边绝不会拿空值滑进兜底边。
+
+    ``details`` 只含节点 / 字段 / 表达式 / 状态 / 不含业务取值的错误摘要。
+    """
+
+    def __init__(self, node_id: str, field: str, expr: str, status: str, reason: str):
+        self.node_id, self.field, self.expr, self.status, self.reason = node_id, field, expr, status, reason
+        self.details = {"error": "rule_evaluation_failed", "node_id": node_id, "field": field, "expr": expr,
+                        "status": status, "reason": reason}
+        super().__init__(f"节点 {node_id} 的规则赋值 {field} = `{expr}` 求值失败（{status}）: {reason}")
+
+
+def business_clock(deps: Any) -> dict[str, Any]:
+    """从 deps 读取只读业务时钟（``business_now`` / ``business_tz``）；未注入时为空（回退系统当前日期）。"""
+    return {"business_now": getattr(deps, "business_now", None), "business_tz": getattr(deps, "business_tz", None)}
+
+
+def evaluate_assignment(expr: str, scope: Mapping[str, Any], *, nullable: bool = False,
+                        clock: Mapping[str, Any] | None = None) -> tuple[str, Any, str | None]:
+    """按四态语义求值一条规则赋值，返回 ``(status, value, 脱敏错误摘要)``。"""
+    try:
+        value = evaluate(expr, scope, **(clock or {}))
+    except ExprError as exc:
+        return getattr(exc, "status", "eval_error"), None, getattr(exc, "safe_message", "求值失败")
+    if value is None:
+        return ("null_allowed", None, None) if nullable else ("missing_input", None, "结果为空且未声明 nullable")
+    return "ok", value, None
+
+
+def _normalize_assignment(item: Any) -> tuple[str, str, bool, str]:
+    """(字段, 表达式[, {nullable, on_error}]) 或 {field, expr, nullable, on_error} → 规范四元组。"""
+    if isinstance(item, Mapping):
+        field, expr, opts = item["field"], item["expr"], item
+    else:
+        field, expr, *rest = item
+        opts = rest[0] if rest else {}
+    on_error = opts.get("on_error") or "halt"
+    if on_error not in ON_ERROR_POLICIES:
+        raise ValueError(f"规则赋值 {field} 的 on_error 只能是 {ON_ERROR_POLICIES}: {on_error!r}")
+    return field, expr, bool(opts.get("nullable", False)), on_error
 
 
 def outbound_policy(deps: Any, capability: Mapping[str, Any]) -> tuple[frozenset[str], bool, frozenset[str]]:
@@ -68,26 +120,39 @@ def outbound_policy(deps: Any, capability: Mapping[str, Any]) -> tuple[frozenset
 # ---------------------------------------------------------------------------
 # rule：安全表达式赋值，不调大模型
 # ---------------------------------------------------------------------------
-def make_rule_node(node_id: str, assignments: Sequence[tuple[str, str]], deps: Any) -> NodeFn:
-    for _, expr in assignments:  # 构图时即校验，非法表达式直接失败
+def make_rule_node(node_id: str, assignments: Sequence[Any], deps: Any) -> NodeFn:
+    """规则节点：按顺序求值赋值（后一条可引用前一条结果），每条结果归入四态之一。
+
+    - ``ok`` / ``null_allowed``：正常写入；
+    - ``missing_input`` / ``eval_error``：按该条的 ``on_error`` 处理——``halt``（默认）发出脱敏 ``rule_error`` 事件并抛出
+      :class:`RuleEvaluationError` 中断运行；``set_null`` 写入 None 并在 ``errors`` 中记录（显式降级，旧行为）。
+    """
+    items = [_normalize_assignment(a) for a in assignments]
+    for _, expr, _, _ in items:  # 构图时即校验，非法表达式直接失败
         compile_expr(expr)
 
     def run(state: dict) -> dict:
         scope = dict(state)
+        clock = business_clock(deps)
         updates: dict[str, Any] = {}
         errors: list[dict] = []
-        for field, expr in assignments:
-            try:
-                value = evaluate(expr, scope)
-            except ExprError as exc:
-                value = None
-                errors.append({"node": node_id, "field": field, "error": str(exc)})
-                emit(deps, "rule_error", node=node_id, field=field, error=str(exc))
+        statuses: dict[str, str] = {}
+        for field, expr, nullable, on_error in items:
+            status, value, reason = evaluate_assignment(expr, scope, nullable=nullable, clock=clock)
+            statuses[field] = status
+            if status in ("missing_input", "eval_error"):
+                # 只记录节点 / 字段 / 状态 / 不含业务取值的摘要
+                emit(deps, "rule_error", node=node_id, field=field, status=status, error=reason, on_error=on_error)
+                if on_error == "halt":
+                    emit(deps, "rule_eval", node=node_id, assigned_fields=list(updates), failed_fields=[field],
+                         statuses=statuses, status="halted")
+                    raise RuleEvaluationError(node_id, field, expr, status, reason or status)
+                errors.append({"node": node_id, "field": field, "status": status, "error": reason})
             scope[field] = value
             updates[field] = value
-        if assignments:  # 只记录字段名，不记录赋值明文（可能含保单 / 医疗等敏感信息）
-            emit(deps, "rule_eval", node=node_id, assigned_fields=list(dict.fromkeys(k for k, _ in assignments)),
-                 failed_fields=[e["field"] for e in errors])
+        if items:  # 只记录字段名与状态，不记录赋值明文（可能含保单 / 医疗等敏感信息）
+            emit(deps, "rule_eval", node=node_id, assigned_fields=list(dict.fromkeys(f for f, *_ in items)),
+                 failed_fields=[e["field"] for e in errors], statuses=statuses)
         if errors:
             updates["errors"] = errors
         return updates
@@ -114,9 +179,10 @@ def make_api_node(
 
     def run(state: dict) -> dict:
         scope = dict(state)
+        clock = business_clock(deps)
         try:
-            pp = {k: evaluate(e, scope) for k, e in path_params.items()}
-            qp = {k: evaluate(e, scope) for k, e in query_params.items()}
+            pp = {k: evaluate(e, scope, **clock) for k, e in path_params.items()}
+            qp = {k: evaluate(e, scope, **clock) for k, e in query_params.items()}
             missing = [k for k, v in pp.items() if v in (None, "")]
         except ExprError as exc:
             pp, qp, missing = {}, {}, [f"参数求值失败: {exc}"]
@@ -412,9 +478,10 @@ def make_decision_router(
 
     def route(state: dict) -> str:
         scope = dict(state)
+        clock = business_clock(deps)
         for edge_id, condition, target in branches:
             try:
-                matched = bool(evaluate(condition, scope))
+                matched = bool(evaluate(condition, scope, **clock))
             except ExprError as exc:
                 emit(deps, "route_error", from_node=node_id, edge=edge_id, condition=condition, error=str(exc))
                 raise RouteEvaluationError(node_id, edge_id, condition, str(exc)) from None

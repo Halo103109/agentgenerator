@@ -35,20 +35,13 @@ CREATE TABLE IF NOT EXISTS workflows (
 );
 CREATE INDEX IF NOT EXISTS idx_workflows_hash ON workflows(source_hash);
 
--- 按 source_hash 永久保存的不可变工作流快照（同 workflow_id 覆盖导入不会污染已有会话的纠错率与出处）
+-- 按 source_hash 永久保存的不可变工作流快照（同 workflow_id 覆盖导入不会污染已有会话的出处）
 CREATE TABLE IF NOT EXISTS workflow_snapshots (
     source_hash   TEXT PRIMARY KEY,
     workflow_id   TEXT,
     name          TEXT,
     ir_json       TEXT NOT NULL,
     imported_at   TEXT NOT NULL
-);
-
--- 永久含错源哈希：即使同 workflow_id 被覆盖导入，删掉 import_errors 的旧 Spec 仍会被拦下
-CREATE TABLE IF NOT EXISTS tainted_sources (
-    source_hash  TEXT PRIMARY KEY,
-    diagnostics  TEXT NOT NULL,
-    recorded_at  TEXT NOT NULL
 );
 
 -- 工作台会话（草稿 Spec + 版本号 + 基线 + 对话 + 逐字段出处）

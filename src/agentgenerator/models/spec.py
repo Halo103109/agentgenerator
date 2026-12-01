@@ -5,17 +5,21 @@ import hashlib
 import json
 import keyword
 import re
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from agentgenerator.netpolicy import HTTP_METHODS, READ_ONLY_METHODS, host_of
 
 from .diagnostics import Diagnostic
 from .ir import EdgeKind, ExecutionType
 
-SPEC_FORMAT_VERSION = "1.0"
+SPEC_FORMAT_VERSION = "1.1"
+# 可加载的 Spec 格式版本。1.0 → 1.1：规则赋值新增 nullable / on_error（缺省即 Fail-Closed 的 halt），
+# 1.0 Spec 无需改写即可加载，并按 1.1 的默认语义运行（规则求值异常一律中断，不再静默置空）。
+SUPPORTED_SPEC_VERSIONS = ("1.0", "1.1")
+RuleErrorPolicy = Literal["halt", "set_null"]
 
 FieldType = Literal["str", "int", "float", "bool", "date", "dict", "list", "any"]
 
@@ -82,14 +86,43 @@ class NodeSource(_Strict):
     class_label: str | None = None     # 上游 properties.classLabel
 
 
-class Assignment(_Strict):
+class _OmitDefaults(_Strict):
+    """序列化时省略取缺省值的语义开关，保持 1.0 风格的简洁 YAML 与稳定的内容哈希。"""
+    _omit_if: ClassVar[dict[str, Any]] = {}
+
+    @model_serializer(mode="wrap")
+    def _drop_defaults(self, handler: Any) -> dict[str, Any]:
+        data = handler(self)
+        for key, default in self._omit_if.items():
+            if key in data and data[key] == default:
+                data.pop(key)
+        return data
+
+
+class Assignment(_OmitDefaults):
+    """规则赋值。四态语义：ok / null_allowed / missing_input / eval_error。
+
+    - ``nullable``：结果为 None 时是否合法（True → ``null_allowed``；False → 视为 ``missing_input``）；
+    - ``on_error``：``missing_input`` / ``eval_error`` 时的处理；None 表示继承所在 RuleConfig 的 ``on_error``。
+    """
+    _omit_if: ClassVar[dict[str, Any]] = {"nullable": False}
+
     field: str
     expr: str
+    nullable: bool = False
+    on_error: RuleErrorPolicy | None = None
 
 
-class RuleConfig(_Strict):
+class RuleConfig(_OmitDefaults):
+    """``on_error``：节点级缺省策略。``halt``（默认，Fail-Closed：中断运行）/ ``set_null``（写 None 并记录 errors）。"""
+    _omit_if: ClassVar[dict[str, Any]] = {"on_error": "halt"}
+
     assignments: list[Assignment] = Field(default_factory=list)
     description: str = ""
+    on_error: RuleErrorPolicy = "halt"
+
+    def effective_on_error(self, assignment: Assignment) -> str:
+        return assignment.on_error or self.on_error
 
 
 class ApiConfig(_Strict):
@@ -283,6 +316,9 @@ def validate_spec(spec: AgentSpec, *, allow_write_methods: bool = False,
     def err(code: str, msg: str, node: str | None = None, edge: str | None = None, level: str = "error") -> None:
         diags.append(Diagnostic(level=level, code=code, message=msg, node_id=node, edge_id=edge))  # type: ignore[arg-type]
 
+    if spec.spec_version not in SUPPORTED_SPEC_VERSIONS:
+        err("spec_version_unsupported",
+            f"不支持的 spec_version {spec.spec_version!r}（支持 {list(SUPPORTED_SPEC_VERSIONS)}）")
     if not is_identifier(spec.bot.name):
         err("bot_name_invalid", f"bot.name 必须是合法 Python 标识符: {spec.bot.name!r}")
     for item in spec.source_snapshot.import_errors:

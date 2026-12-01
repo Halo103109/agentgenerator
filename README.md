@@ -4,9 +4,11 @@
 
 在企业里，很多核心业务其实早就有了清晰的流程图、制度规范和现成的后端系统接口。但想把这些已有资产真正变成一个稳定可靠、能直接上线的智能体（Agent），往往还是得从头开始：人工把流程重新画一遍、手写大量胶水代码、反复调提示词，最后还不一定敢放到真实业务里跑。
 
-**agentgenerator** 是一个面向企业业务流程的 **Agent 装配与代码生成平台**（可以理解为“用来造 Agent 的 Agent”）。它不要求业务人员从零开始拼装流程，而是直接接住上游已经梳理好的业务流程图和接口描述，自动把每一步拆解成清晰、可执行的运行结构，并把“哪里还缺判断条件、哪里没接上接口、哪里需要人工拍板”一一标出来。
+**agentgenerator** 是一个面向企业业务流程的 **可审计 Agent 装配与代码生成平台**（可以理解为“用来造 Agent 的 Agent”）。它不要求业务人员从零开始拼装流程，而是直接接住上游已经梳理好的原生 JSON 业务流程图和 OpenAPI 接口描述，自动把每一步拆解成清晰、可执行的运行结构，并把“哪里还缺判断条件、哪里没接上接口、哪里需要人工拍板”一一标出来。
 
-接着，业务人员和开发者只需要在轻量的可视化工作台里**看图审稿、点选微调或用自然语言提修改意见**，再把 AI 提前填好的配置核对一遍、真实试调接口。一切确认无误后，系统会一键编译出标准、可读、可维护的 Python 智能体代码——既能在平台里立刻在线试跑，也能完整导出、脱离平台独立部署。
+接着，业务人员和开发者只需要在轻量的可视化工作台里**看图审稿、点选微调或用自然语言提修改意见**，再把 AI 提前填好的配置核对一遍、真实试调接口。一切确认无误后，系统会一键编译出标准、可读、零私有依赖的 Python（`LangGraph`）智能体代码——既能在平台里立刻在线试跑，也能完整导出、脱离平台独立部署。
+
+> **当前阶段与演进说明**：当前 `M2` 分支已打通**单条只读业务流程闭环**（原生 JSON 导入、确定性缺口、多来源预填审稿、类型化补丁、安全凭证 origin 绑定、真实只读试调与契约哈希自动失效、独立源码包导出与托管试跑）。后续研发已明确冻结重型画布编辑扩张，集中推进 **场景回归门禁（`scenarios.yaml`）、加密持久化与双通道中断隔离、多轮对话与槽位追问、写操作账本级幂等及跨流程复用**——详见 [项目目标与里程碑路线图](./docs/项目目标.md) 与 [与 Dify 对比分析](./docs/与Dify对比分析.md)。
 
 ---
 
@@ -69,7 +71,7 @@ flowchart TB
     end
 
     subgraph SVC["平台服务层（FastAPI）"]
-        S1["缺口引擎<br/>自动体检 + 业务/开发分工 + 上游纠错率"]
+        S1["缺口引擎<br/>自动体检 + 业务/开发分工"]
         S2["统一补丁引擎<br/>节点/连线与配置唯一修改入口 + 乐观锁 + 旧试调自动失效"]
         S3["AI 预填 & 建造助手<br/>多来源融合 + 冲突标红 + 建议先审后落盘"]
         S4["工作台服务<br/>真实试调 / 开发待办闭环 / 凭证托管 / 排版持久化"]
@@ -104,8 +106,8 @@ flowchart TB
 - **“托管运行”与“独立交付”完全同源**
   平台里没有另写一套只供预览用的解释器。你在工作台里点击“编译发布”后，托管运行时加载的就是最终可以原样交出去的 `LangGraph` 代码包，并且每次发布采用“先在暂存目录编译验证 → 再原子切换版本指针”的方式，失败自动回滚，保证线上运行版本与历史版本库始终一致。
 
-- **内置止损与可追溯机制**
-  每个配置字段都记录了来源（上游导入 / 接口文档 / 历史装配 / AI 预填 / 人工确认），不会在重新预填时悄悄覆盖人工已经确认过的值；同时系统会自动统计“上游纠错率”，如果发现上游流程图本身改动过大，会主动提示将其降级为参考，避免在低质量上游数据上空耗精力。
+- **可追溯与人工确认保护**
+  每个配置字段都记录了来源与确认状态（未确认 / 已确认），AI 重新预填时不会静默覆盖人工已经确认过的值。
 
 ---
 
@@ -182,3 +184,25 @@ pytest -q
 # 运行真实大模型连通性测试（需先在 .env 配置好 LLM_*）
 pytest --live-llm -m live_llm -q
 ```
+
+### 5. 质量门禁与离线审计（M2 收尾）
+
+```bash
+# 生成包 import 白名单门禁：现场编译 CPIC 样例并扫描 agent/（标准库 + langgraph / langchain_core / httpx / pydantic），
+# --self-test 额外注入 import agentgenerator / requests / importlib / __import__ 等违规，验证门禁本身有效；违规输出“文件:行号: 原因”并以非零码退出
+python scripts/check_generated_imports.py --compile-sample cpic --self-test
+python scripts/check_generated_imports.py generated/cpic_claim_assistant --extras persist,otel   # 扫描已编译的 Bot
+
+# 离线纠错率审计：导入初始 Spec 快照 vs 发布版 spec.yaml 的节点 / 边增删改比例（剔除纯布局与缺口补齐，可附人工抽查标注）
+python scripts/audit_correction_rate.py --sample cpic
+python scripts/audit_correction_rate.py --workflow upstream.json --published generated/<bot>/spec.yaml --annotations review.yaml
+python scripts/audit_correction_rate.py --spec-store .agentgenerator/specs --bot <bot> --format json
+
+# 场景回归：把 scenarios.yaml（v1）放进生成包 tests/ 下即可回放（CPIC 行为快照见 src/agentgenerator/samples/cpic_scenarios.yaml）
+cp src/agentgenerator/samples/cpic_scenarios.yaml generated/cpic_claim_assistant/tests/scenarios.yaml
+(cd generated/cpic_claim_assistant && pytest -q tests/test_scenarios.py)
+```
+
+- **Rule 节点四态语义（`spec_version: 1.1`）**：每条规则赋值求值为 `ok / null_allowed / missing_input / eval_error` 之一；缺省 `on_error: halt`，输入缺失或求值异常即抛 `RuleEvaluationError` 中断运行（托管 API 返回结构化 500），绝不让空值滑入下游兜底边。确需降级时在赋值或规则上显式声明 `nullable: true` / `on_error: set_null`。1.0 Spec 可直接加载并按同一默认语义运行。
+- **只读业务时钟**：`AgentDeps(business_now=..., business_tz="Asia/Shanghai")`（或 `HostedRuntime(business_now=...)`）固定表达式 `today()` 的取值，未注入时回退系统日期。
+- **场景与运行工件隔离**：`tests/scenarios.yaml` 不受哈希保护、不进 `SPEC_HASH`，重编译保留；托管运行时的代码包指纹排除 `tests/`，改测例不会误伤挂起会话。CI 见 `.github/workflows/ci.yml`。

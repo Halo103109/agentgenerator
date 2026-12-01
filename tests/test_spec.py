@@ -16,7 +16,7 @@ from conftest import CPIC_WORKFLOW, SAMPLE1, SAMPLE2
 
 
 def test_cpic_spec_contents(cpic_spec):
-    assert cpic_spec.spec_version == "1.0"
+    assert cpic_spec.spec_version == "1.1"
     assert cpic_spec.bot.name == "cpic_claim_assistant" and len(cpic_spec.bot.boundaries) == 4
     snap = cpic_spec.source_snapshot
     assert snap.workflow_id == "7c3e1f0a9b2d4e6f8a1b2c3d4e5f6a7b" and snap.canvas_revision == 5

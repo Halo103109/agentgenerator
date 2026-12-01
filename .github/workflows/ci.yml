@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main, M2]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 安装项目与 dev 依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: 完整测试（真实大模型测试默认跳过）
+        run: pytest -q
+
+      - name: 生成包 import 白名单门禁（现场编译 CPIC 样例 + 违规注入自检）
+        run: python scripts/check_generated_imports.py --compile-sample cpic --self-test
+
+      - name: 离线纠错率审计（CPIC 样例基线）
+        run: python scripts/audit_correction_rate.py --sample cpic

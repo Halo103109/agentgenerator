@@ -17,7 +17,6 @@ def test_layout_save_and_reset_do_not_bump_revision_or_invalidate_verifications(
     assert c.put("/api/secrets/CPIC_API_TOKEN", json={"value": TEST_CPIC_TOKEN, "session_id": sid}).status_code == 200
     assert c.post(f"/api/sessions/{sid}/nodes/n_cpic_s4/test-call",
                   json={"params": {"policy_no": "CPIC-2025-001"}}).status_code == 200
-    corr_before = c.get(f"/api/sessions/{sid}").json()["correction"]["rate"]
 
     # 拖拽移动多个节点坐标
     r = c.patch(f"/api/sessions/{sid}/layout", json={
@@ -27,9 +26,9 @@ def test_layout_save_and_reset_do_not_bump_revision_or_invalidate_verifications(
     body = r.json()
     assert body["has_custom_layout"] is True
     sess = body["session"]
-    # 布局调整绝不递增 Spec revision、不污染上游纠错率、不令试调失效
+    # 布局调整绝不递增 Spec revision、不令试调失效，且视图不再包含 correction
     assert sess["session"]["revision"] == rev
-    assert sess["correction"]["rate"] == corr_before
+    assert "correction" not in sess
     assert sess["verifications"]["n_cpic_s4"]["status"] == "verified"
     n1 = next(n for n in sess["canvas"]["nodes"] if n["id"] == "n_cpic_s1")
     assert (n1["x"], n1["y"]) == (120.5, -80.25)

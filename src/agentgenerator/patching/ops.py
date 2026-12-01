@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal, Union
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from agentgenerator.models.ir import EdgeKind, ExecutionType
-from agentgenerator.models.spec import Assignment, Capability, StateField
+from agentgenerator.models.spec import Assignment, Capability, RuleErrorPolicy, StateField
 
 __all__ = [
     "PatchOp",
@@ -72,8 +72,10 @@ class SetNodeExecutionType(_Op):
 
 
 class RulePatch(_Part):
+    """``assignments`` 中每条可带 ``nullable`` / ``on_error``；``on_error`` 为节点级缺省策略（halt / set_null）。"""
     assignments: list[Assignment] | None = Field(default=None, max_length=100)
     description: str | None = Field(default=None, max_length=_TEXT)
+    on_error: RuleErrorPolicy | None = None
 
 
 class ApiPatch(_Part):

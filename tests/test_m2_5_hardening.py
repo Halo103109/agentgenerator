@@ -323,7 +323,7 @@ def test_compile_rolls_back_spec_store_when_session_save_fails(workbench, monkey
 
 
 # =============================================================================
-# P1-5: 同 workflow_id 重导入不污染历史会话纠错率与出处
+# P1-5: 同 workflow_id 重导入不污染历史会话出处
 # =============================================================================
 def test_reimporting_same_workflow_id_does_not_pollute_old_session(workbench):
     c = workbench
@@ -338,7 +338,7 @@ def test_reimporting_same_workflow_id_does_not_pollute_old_session(workbench):
     }
     s1 = c.post("/api/sessions", json={"workflow": wf1}).json()
     sid1 = s1["session"]["session_id"]
-    assert s1["correction"]["rate"] == 0.0 and s1["workflow"]["name"] == "旧版流程"
+    assert s1["workflow"]["name"] == "旧版流程" and "correction" not in s1
 
     # 同 workflow_id 导入一个结构完全不同的新版
     wf2 = {
@@ -347,10 +347,9 @@ def test_reimporting_same_workflow_id_does_not_pollute_old_session(workbench):
         "nodes": [{"id": "n99", "label": "全新步骤", "properties": {"kind": "start"}}],
         "edges": [],
     }
-    assert c.post("/api/workflows/import", json=wf2).status_code == 200
+    assert c.post("/api/sessions", json={"workflow": wf2}).status_code == 200
     again = c.get(f"/api/sessions/{sid1}").json()
     assert again["workflow"]["name"] == "旧版流程"
-    assert again["correction"]["rate"] == 0.0
     assert "n_n1" in again["upstream"] or len(again["upstream"]) == 2
 
 

@@ -6,8 +6,6 @@
 严重程度：
 - ``blocking``：编译发布前必须解决（含全部 Spec 校验错误）；
 - ``warning``：可以编译试跑，但上线前应处理（如接口未试调、提示词仍是草稿）。
-
-另外计算**上游纠错率**（阶段 2 被修改的节点 + 边 ÷ 导入总节点 + 边），超过阈值时给出降级止损提醒。
 """
 from __future__ import annotations
 
@@ -18,7 +16,6 @@ from agentgenerator.models.diagnostics import Diagnostic
 from agentgenerator.models.ir import EdgeKind, ExecutionType, OntologyStatus, WorkflowIR
 from agentgenerator.models.spec import AgentSpec, SpecNode, validate_spec
 from agentgenerator.models.workbench import (
-    CorrectionRate,
     DevTicket,
     FieldMeta,
     Gap,
@@ -26,13 +23,11 @@ from agentgenerator.models.workbench import (
     VerificationRecord,
 )
 from agentgenerator.openapi_client import OpenAPIDoc
-from agentgenerator.patching.analysis import api_hashes, node_io
+from agentgenerator.patching.analysis import api_hashes
 from agentgenerator.patching.engine import ir_node_for, upstream_operation_id
 
-__all__ = ["compute_gaps", "correction_rate", "latest_verification", "verification_state",
-           "DEFAULT_CORRECTION_THRESHOLD", "DRAFT_PROMPT_MARK"]
+__all__ = ["compute_gaps", "latest_verification", "verification_state", "DRAFT_PROMPT_MARK"]
 
-DEFAULT_CORRECTION_THRESHOLD = 0.35
 DRAFT_PROMPT_MARK = "请根据用户输入与上下文给出简洁、准确的答复。"
 _TYPE_LABEL = {"rule": "规则", "api": "接口", "agent": "Agent", "human": "人工"}
 
@@ -111,55 +106,6 @@ def verification_state(spec: AgentSpec, records: Iterable[VerificationRecord]) -
 
 
 # ---------------------------------------------------------------------------
-# 上游纠错率
-# ---------------------------------------------------------------------------
-def correction_rate(spec: AgentSpec, ir: WorkflowIR | None,
-                    threshold: float = DEFAULT_CORRECTION_THRESHOLD) -> CorrectionRate:
-    if ir is None or not (ir.nodes or ir.edges):
-        return CorrectionRate(rate=0.0, threshold=threshold, message="没有上游流程图基线，无法计算上游纠错率")
-    by_source = {n.source.node_id: n for n in spec.graph.nodes if n.source.node_id}
-    id_of = {ir_id: n.id for ir_id, n in by_source.items()}
-    changed_nodes: list[str] = []
-    for n in ir.nodes:
-        s = by_source.get(n.id)
-        if s is None or s.execution_type is not n.execution.type or s.name != n.name:
-            changed_nodes.append(s.id if s else n.id)
-    changed_nodes += [n.id for n in spec.graph.nodes if not n.source.node_id]
-
-    by_edge = {e.source_edge_id: e for e in spec.graph.edges if e.source_edge_id}
-    changed_edges: list[str] = []
-    for e in ir.edges:
-        s = by_edge.get(e.id)
-        if s is None:
-            changed_edges.append(e.id)
-            continue
-        modified = (
-            s.kind is not e.kind_hint
-            or s.source != id_of.get(e.source) or s.target != id_of.get(e.target)
-            or (e.outcome_hint is not None and s.outcome != e.outcome_hint)
-            or (e.kind_hint is EdgeKind.decision and s.is_default != e.is_default_hint)
-            or (e.condition_hint is not None and s.condition != e.condition_hint)
-        )
-        if modified:
-            changed_edges.append(s.id)
-    changed_edges += [e.id for e in spec.graph.edges if not e.source_edge_id]
-
-    total = len(ir.nodes) + len(ir.edges)
-    rate = round((len(changed_nodes) + len(changed_edges)) / total, 4) if total else 0.0
-    degraded = rate > threshold
-    pct, limit = f"{rate * 100:.1f}%", f"{threshold * 100:.0f}%"
-    if degraded:
-        message = (f"上游纠错率 {pct}，已超过 {limit} 止损阈值：建议降级为“上游仅作参考”——只保留节点清单、本体引用与"
-                   "接口契约，由人工快速确认连线，并把这些噪声样例回馈给上游抽取改进。")
-    elif rate > 0:
-        message = f"上游纠错率 {pct}（阈值 {limit}），上游流程图质量可用，可继续以它为骨架。"
-    else:
-        message = f"上游纠错率 0%（阈值 {limit}），目前没有修改上游流程结构。"
-    return CorrectionRate(rate=rate, changed_nodes=changed_nodes, changed_edges=changed_edges, total=total,
-                          threshold=threshold, degraded=degraded, message=message)
-
-
-# ---------------------------------------------------------------------------
 # 缺口
 # ---------------------------------------------------------------------------
 class _Collector:
@@ -225,9 +171,9 @@ def _is_draft_prompt(node: SpecNode, meta: Mapping[str, FieldMeta]) -> bool:
         return False
     m = meta.get(f"nodes.{node.id}.agent.instruction")
     if m is not None:
-        if m.status == "user_confirmed" or m.status == "chat_applied":
+        if m.status == "confirmed":
             return False
-        if m.status == "auto_draft" or (m.status == "ai_prefilled" and m.confidence == "low"):
+        if m.provenance == "auto_default" or m.confidence == "low":
             return True
     return node.needs_review and DRAFT_PROMPT_MARK in node.agent.instruction
 
@@ -243,7 +189,6 @@ def compute_gaps(
     configured_secrets: Collection[str] | None = None,
     allowed_hosts: Collection[str] | None = None,
     allow_write_methods: bool = False,
-    correction_threshold: float = DEFAULT_CORRECTION_THRESHOLD,
 ) -> GapReport:
     meta = field_meta or {}
     docs = openapi_docs or {}
@@ -268,7 +213,7 @@ def compute_gaps(
                     "改成规范的步骤名（可用 AI 预填建议），或确认无误后标记已审核", node_id=node.id)
         if ir_node.execution.confidence == "low" and node.execution_type is ir_node.execution.type:
             m = meta.get(f"nodes.{node.id}.execution_type")
-            if m is None or m.status != "user_confirmed":
+            if m is None or m.status != "confirmed":
                 out.add("execution_type_unconfirmed", "warning", "business", "执行类型待确认",
                         f"系统把「{node.name}」初判为{_TYPE_LABEL[node.execution_type.value]}节点，但把握较低："
                         f"{ir_node.execution.reason}", "在右侧确认或切换节点类型（规则 / 接口 / Agent / 人工）",
@@ -369,7 +314,6 @@ def compute_gaps(
                                            g.edge_id or "", g.code))
     return GapReport(
         gaps=gaps,
-        correction=correction_rate(spec, ir, correction_threshold),
         blocking=sum(g.severity == "blocking" for g in gaps),
         warning=sum(g.severity == "warning" for g in gaps),
         business=sum(g.owner_role == "business" for g in gaps),

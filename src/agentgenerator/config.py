@@ -30,8 +30,6 @@ class Settings(BaseSettings):
     """SQLite 工作区数据库（工作流快照 / 会话 / 开发待办 / 试调记录）。"""
     secret_vault_file: Path | None = None
     """托管凭证文件（权限 0600）；为空时放在工作区数据库同目录的 secrets.json。"""
-    upstream_correction_threshold: float = 0.35
-    """上游纠错率止损阈值：超过后提示降级为“上游仅作参考”。"""
     mock_cpic_autostart: bool = True
     """``python -m agentgenerator.api`` 时是否在后台顺带启动本地模拟太平洋后台（端口空闲时）。"""
     mock_cpic_port: int = 8900

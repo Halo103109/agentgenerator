@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+
+<html lang="zh-CN"><head><meta charset="utf-8"/><meta content="width=device-width, initial-scale=1.0" name="viewport"/><meta content="web_dashboard" name="shell-type"/><link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/><style>@layer base{html,body{margin:0;padding:0;}body{overscroll-behavior:none;}main>:first-child{margin-top:0!important;}main>:last-child{margin-bottom:0!important;}}::-webkit-scrollbar{display:none;}</style><script src="https://cdn.tailwindcss.com"></script><script id="tailwind-config">tailwind.config={theme:{extend:{colors:{app_canvas:"#F4F5F7",panel_white:"#FFFFFF",sunken_well:"#F8F9FB",hairline:"#E4E7EC",strong_border:"#D0D5DD",graphite_ink:"#101828",slate:"#475467",muted:"#98A2B3",ink_indigo:"#3B4FD8",ink_indigo_hover:"#2F3FB8",ink_indigo_tint:"#EEF1FD",node_rule:"#3E54C8",node_rule_tint:"#EDF0FB",node_api:"#0E8F72",node_api_tint:"#E8F6F2",node_agent:"#7A5AC8",node_agent_tint:"#F3EFFB",node_human:"#C77A0A",node_human_tint:"#FDF4E6",status_blocker:"#D92D43",status_blocker_tint:"#FDECEE",status_warning:"#B76E00",status_warning_tint:"#FFF6E5",status_verified:"#12805C",status_verified_tint:"#E7F5EF"},fontFamily:{sans:["Geist","PingFang SC","Noto Sans SC","sans-serif"],mono:["JetBrains Mono","monospace"]},boxShadow:{whisper:"0 1px 2px rgba(16,24,40,0.05)",popover:"0 8px 24px rgba(16,24,40,0.08)"}}}}</script></head><body class="bg-app_canvas text-graphite_ink font-sans antialiased text-[13px] leading-normal"><header class="fixed top-0 left-0 right-0 h-12 bg-panel_white border-b border-hairline z-50 flex items-center justify-between px-3"><div class="flex items-center gap-2.5 h-full"><div class="w-6 h-6 rounded bg-graphite_ink flex items-center justify-center"><div class="w-2.5 h-2.5 bg-ink_indigo rounded-sm"></div></div><span class="font-mono font-bold tracking-tight text-[13px] text-graphite_ink">agentgenerator</span><div class="h-4 w-px bg-hairline mx-0.5"></div><div class="flex items-center gap-1.5 px-2 py-1 rounded hover:bg-sunken_well cursor-pointer transition-colors"><span class="font-medium text-graphite_ink text-[12px]">太平洋医疗险理赔预审</span><span class="material-symbols-outlined text-[16px] text-slate">arrow_drop_down</span></div><span class="font-mono text-[11px] px-1.5 py-0.5 rounded bg-sunken_well text-slate border border-hairline">Spec v1.1</span><span class="font-mono text-[11px] px-1.5 py-0.5 rounded bg-sunken_well text-muted border border-hairline">hash: 9f2a8c</span><div class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-status_blocker_tint text-status_blocker text-[11px] font-medium border border-status_blocker/20"><span class="w-1.5 h-1.5 rounded-full bg-status_blocker"></span><span>2 阻断 / 1 警告</span></div></div><nav class="flex items-center gap-6 h-full px-2" data-active-classes="text-ink_indigo border-b-2 border-ink_indigo font-medium"><a class="h-full flex items-center text-slate hover:text-graphite_ink text-[13px] px-1 border-b-2 border-transparent transition-colors" data-path="assembly-review" href="#">装配审稿</a><a aria-current="page" class="h-full flex items-center px-1 transition-colors text-ink_indigo border-b-2 border-ink_indigo font-medium" data-path="rule-blind-audit" href="#">规则盲审</a><a class="h-full flex items-center text-slate hover:text-graphite_ink text-[13px] px-1 border-b-2 border-transparent transition-colors" data-path="api-debugger" href="#">接口试调</a><a class="h-full flex items-center text-slate hover:text-graphite_ink text-[13px] px-1 border-b-2 border-transparent transition-colors" data-path="eval-gatekeeper" href="#">评测门禁</a></nav><div class="flex items-center gap-2 h-full"><button class="h-8 px-2.5 inline-flex items-center gap-1 text-[12px] text-slate hover:text-graphite_ink hover:bg-sunken_well rounded transition-colors" type="button"><span class="material-symbols-outlined text-[16px]">history</span><span>历史</span></button><button class="h-8 px-2.5 inline-flex items-center gap-1 text-[12px] text-slate hover:text-graphite_ink hover:bg-sunken_well rounded transition-colors" type="button"><span class="material-symbols-outlined text-[16px]">settings</span><span>设置</span></button><button class="h-8 px-3 rounded bg-ink_indigo hover:bg-ink_indigo_hover text-panel_white text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors shadow-whisper" type="button"><span class="material-symbols-outlined text-[15px]">bolt</span><span>编译发布</span></button><div class="h-4 w-px bg-hairline mx-1"></div><div class="w-7 h-7 rounded-full bg-ink_indigo flex items-center justify-center"><span class="material-symbols-outlined text-panel_white text-[16px]">person</span></div></div></header><main class="w-full pt-12 bg-app_canvas min-h-screen"><div class="flex flex-col w-full text-slate-800 text-[13px] font-sans">
+<!-- 1. SUB-HEADER GUARDRAIL BANNER -->
+<div class="w-full bg-[#EEF1FD] border-b border-[#D0D5DD] px-4 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
+<div class="flex items-center gap-2 text-[#3B4FD8]">
+<span class="material-symbols-outlined text-[16px]">lock</span>
+<span class="font-medium tracking-tight">盲审保护已开启 — 候选表达式与试算结果已隐藏，避免锚定偏差</span>
+</div>
+<div class="flex items-center gap-2 font-mono text-[11px]">
+<span class="px-2 py-0.5 rounded bg-white text-slate-700 border border-[#D0D5DD] shadow-sm">cpic_s5 保单有效期与等待期判断</span>
+<span class="px-2 py-0.5 rounded bg-white text-slate-700 border border-[#D0D5DD] shadow-sm">spec_version 1.1</span>
+<span class="px-2 py-0.5 rounded bg-white text-[#B76E00] border border-[#B76E00]/30 shadow-sm font-semibold">四态语义 eval_error → halt</span>
+</div>
+</div>
+<!-- 2. THREE-COLUMN WORKSPACE -->
+<div class="grid grid-cols-1 lg:grid-cols-12 w-full min-h-[calc(100vh-80px)] bg-[#F4F5F7]">
+<!-- LEFT COLUMN (条款原文出处) -->
+<section class="lg:col-span-3 border-r border-[#E4E7EC] bg-white flex flex-col p-4 space-y-4">
+<div class="flex items-center justify-between pb-3 border-b border-[#E4E7EC]">
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-[18px] text-[#3B4FD8]">description</span>
+<h2 class="font-semibold text-slate-900 text-sm">条款原文出处</h2>
+</div>
+<span class="text-[11px] font-mono text-slate-500 bg-[#F8F9FB] px-1.5 py-0.5 rounded border border-[#E4E7EC]">DOC-CPIC-2025</span>
+</div>
+<div class="flex flex-col gap-2">
+<div class="text-[12px] font-medium text-slate-800 leading-snug">
+          太平洋医疗保险条款 · 第 2.4 条 等待期 / 第 3.2 条 免赔额
+        </div>
+<div class="flex gap-2">
+<span class="font-mono text-[10px] text-[#3B4FD8] bg-[#EEF1FD] px-1.5 py-0.5 rounded border border-[#3B4FD8]/20">clause#2.4 · v2025.03</span>
+<span class="font-mono text-[10px] text-slate-600 bg-[#F8F9FB] px-1.5 py-0.5 rounded border border-[#E4E7EC]">clause#3.2</span>
+</div>
+</div>
+<!-- Legal Document Card -->
+<div class="flex-1 bg-[#F8F9FB] border border-[#E4E7EC] rounded-lg p-3 text-[12px] text-slate-700 leading-relaxed space-y-3 overflow-y-auto">
+<div class="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">条款正式摘录 (不可篡改副本)</div>
+<p>
+          本合同自生效日起开始计算保险责任期间。自本合同生效之日起计算的一定期限内为等待期，若被保险人在该期间内发生保险事故，保险公司按以下规则处理：
+        </p>
+<p class="p-1 rounded bg-[#FFF9D2] border-l-2 border-[#B76E00] text-slate-900 font-medium">
+          合同生效满 90 日内出险，不承担赔付责任（意外伤害除外）。
+        </p>
+<p>
+          在每一保单年度内，本保险合同项下涉及的医疗保障给付均适用统一年度免赔额设定。被保险人实际发生的属于本保障范围内的合理医疗费用，须先行扣除年度免赔额后，对剩余合理费用按照约定的赔付比例进行核算赔付：
+        </p>
+<p class="p-1 rounded bg-[#FFF9D2] border-l-2 border-[#B76E00] text-slate-900 font-medium">
+          年度免赔额为 10,000 元。
+        </p>
+<p class="text-[11px] text-slate-500">
+          如同一保险事故涉及跨年度或跨期住院就诊的，理赔计算应当依照保险事故最初发生地标准时区对应日历日为依据切分保单年度免赔额归集池。
+        </p>
+</div>
+<div class="space-y-2 pt-2 border-t border-[#E4E7EC]">
+<div class="flex items-center gap-1.5 text-[11px] text-slate-500">
+<span class="material-symbols-outlined text-[14px] text-slate-400">info</span>
+<span>LLM 仅生成边界分区，期望值强制留空</span>
+</div>
+<div class="text-[10px] font-mono text-slate-400 truncate bg-[#F8F9FB] p-1.5 rounded border border-[#E4E7EC]">
+          sha256: 0x9e81b897fa12...3f (法务只读快照)
+        </div>
+</div>
+</section>
+<!-- CENTER COLUMN (盲审边界输入矩阵) -->
+<main class="lg:col-span-6 bg-white border-r border-[#E4E7EC] flex flex-col justify-between overflow-hidden">
+<div class="p-4 border-b border-[#E4E7EC] flex items-center justify-between bg-white">
+<div class="flex items-center gap-3">
+<h1 class="font-semibold text-slate-900 text-sm flex items-center gap-2">
+<span>盲审边界输入矩阵</span>
+<span class="text-xs font-normal text-slate-500">Expert Blind Audit Matrix</span>
+</h1>
+<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono font-medium bg-[#EEF1FD] text-[#3B4FD8]">
+<span class="w-1.5 h-1.5 rounded-full bg-[#3B4FD8]"></span>
+            已点选 5 / 8
+          </span>
+</div>
+<div class="flex items-center gap-2 text-xs">
+<button class="h-7 px-2.5 rounded border border-[#E4E7EC] bg-white text-slate-600 hover:text-slate-900 hover:bg-[#F8F9FB] transition flex items-center gap-1" type="button">
+<span class="material-symbols-outlined text-[14px]">tune</span>
+<span>筛选未点选</span>
+</button>
+<button class="h-7 px-2.5 rounded border border-[#E4E7EC] bg-white text-slate-600 hover:text-slate-900 hover:bg-[#F8F9FB] transition flex items-center gap-1" type="button">
+<span class="material-symbols-outlined text-[14px]">swap_vert</span>
+<span>重排边界</span>
+</button>
+</div>
+</div>
+<!-- Matrix Table Area -->
+<div class="flex-1 overflow-x-auto overflow-y-auto">
+<table class="w-full text-left border-collapse">
+<thead>
+<tr class="bg-[#F8F9FB] border-b border-[#E4E7EC] text-[11px] font-semibold text-slate-600 uppercase tracking-wider">
+<th class="py-2.5 px-3 w-10 text-center font-mono">#</th>
+<th class="py-2.5 px-3 w-28">边界分区类型</th>
+<th class="py-2.5 px-3 w-48">输入参数 (Monospace Payload)</th>
+<th class="py-2.5 px-3">业务专家独立点选期望结论</th>
+</tr>
+</thead>
+<tbody class="divide-y divide-[#E4E7EC] text-xs">
+<!-- Row 1 -->
+<tr class="hover:bg-[#F8F9FB]/60 transition-colors">
+<td class="py-2.5 px-3 text-center font-mono text-slate-500 font-medium">01</td>
+<td class="py-2.5 px-3">
+<span class="inline-block px-1.5 py-0.5 rounded bg-[#EDF0FB] text-[#3E54C8] text-[11px] font-medium border border-[#3E54C8]/20">等待期临界</span>
+</td>
+<td class="py-2.5 px-3 font-mono text-[12px] text-slate-800 break-all">
+<span class="bg-[#F8F9FB] px-1.5 py-0.5 rounded border border-[#E4E7EC] inline-block">days_since_effective = 89</span>
+</td>
+<td class="py-2.5 px-3">
+<div class="inline-flex gap-1.5 p-0.5 bg-[#F4F5F7] rounded-md border border-[#E4E7EC]">
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 transition-colors" type="button">符合赔付</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded bg-rose-50 text-rose-900 border border-rose-300 font-medium shadow-sm transition-colors" type="button">等待期拒赔</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 transition-colors" type="button">需追问补槽</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 transition-colors" type="button">异常阻断</button>
+</div>
+</td>
+</tr>
+<!-- Row 2 -->
+<tr class="hover:bg-[#F8F9FB]/60 transition-colors">
+<td class="py-2.5 px-3 text-center font-mono text-slate-500 font-medium">02</td>
+<td class="py-2.5 px-3">
+<span class="inline-block px-1.5 py-0.5 rounded bg-[#EDF0FB] text-[#3E54C8] text-[11px] font-medium border border-[#3E54C8]/20">等待期临界</span>
+</td>
+<td class="py-2.5 px-3 font-mono text-[12px] text-slate-800 break-all">
+<span class="bg-[#F8F9FB] px-1.5 py-0.5 rounded border border-[#E4E7EC] inline-block">days_since_effective = 90</span>
+</td>
+<td class="py-2.5 px-3">
+<div class="inline-flex gap-1.5 p-0.5 bg-[#F4F5F7] rounded-md border border-[#E4E7EC]">
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded bg-emerald-50 text-emerald-900 border border-emerald-300 font-medium shadow-sm transition-colors" type="button">符合赔付</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 transition-colors" type="button">等待期拒赔</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 transition-colors" type="button">需追问补槽</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 transition-colors" type="button">异常阻断</button>
+</div>
+</td>
+</tr>
+<!-- Row 3 -->
+<tr class="hover:bg-[#F8F9FB]/60 transition-colors">
+<td class="py-2.5 px-3 text-center font-mono text-slate-500 font-medium">03</td>
+<td class="py-2.5 px-3">
+<span class="inline-block px-1.5 py-0.5 rounded bg-[#EDF0FB] text-[#3E54C8] text-[11px] font-medium border border-[#3E54C8]/20">等待期临界</span>
+</td>
+<td class="py-2.5 px-3 font-mono text-[12px] text-slate-800 break-all">
+<span class="bg-[#F8F9FB] px-1.5 py-0.5 rounded border border-[#E4E7EC] inline-block">days_since_effective = 91</span>
+</td>
+<td class="py-2.5 px-3">
+<div class="inline-flex gap-1.5 p-0.5 bg-[#F4F5F7] rounded-md border border-[#E4E7EC]">
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded bg-emerald-50 text-emerald-900 border border-emerald-300 font-medium shadow-sm transition-colors" type="button">符合赔付</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 transition-colors" type="button">等待期拒赔</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 transition-colors" type="button">需追问补槽</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 transition-colors" type="button">异常阻断</button>
+</div>
+</td>
+</tr>
+<!-- Row 4 (Unselected) -->
+<tr class="bg-amber-50/30 hover:bg-amber-50/50 transition-colors">
+<td class="py-2.5 px-3 text-center font-mono text-amber-700 font-bold">04</td>
+<td class="py-2.5 px-3">
+<span class="inline-block px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-medium border border-amber-300">免赔额临界</span>
+</td>
+<td class="py-2.5 px-3 font-mono text-[12px] text-slate-800 break-all">
+<span class="bg-white px-1.5 py-0.5 rounded border border-amber-200 text-amber-950 font-semibold inline-block">claim_amount = 9,999</span>
+</td>
+<td class="py-2.5 px-3">
+<div class="flex items-center gap-2">
+<div class="inline-flex gap-1.5 p-0.5 bg-white rounded-md border border-amber-300 shadow-sm">
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors" type="button">符合赔付</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors" type="button">等待期拒赔</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors" type="button">需追问补槽</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors" type="button">异常阻断</button>
+</div>
+<span class="text-[10px] text-amber-700 font-medium animate-pulse flex items-center gap-0.5 whitespace-nowrap">
+<span class="material-symbols-outlined text-[12px]">edit_note</span>待点选
+</span>
+</div>
+</td>
+</tr>
+<!-- Row 5 (Unselected) -->
+<tr class="bg-amber-50/30 hover:bg-amber-50/50 transition-colors">
+<td class="py-2.5 px-3 text-center font-mono text-amber-700 font-bold">05</td>
+<td class="py-2.5 px-3">
+<span class="inline-block px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-medium border border-amber-300">免赔额临界</span>
+</td>
+<td class="py-2.5 px-3 font-mono text-[12px] text-slate-800 break-all">
+<span class="bg-white px-1.5 py-0.5 rounded border border-amber-200 text-amber-950 font-semibold inline-block">claim_amount = 10,000</span>
+</td>
+<td class="py-2.5 px-3">
+<div class="flex items-center gap-2">
+<div class="inline-flex gap-1.5 p-0.5 bg-white rounded-md border border-amber-300 shadow-sm">
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors" type="button">符合赔付</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors" type="button">等待期拒赔</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors" type="button">需追问补槽</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors" type="button">异常阻断</button>
+</div>
+<span class="text-[10px] text-amber-700 font-medium animate-pulse flex items-center gap-0.5 whitespace-nowrap">
+<span class="material-symbols-outlined text-[12px]">edit_note</span>待点选
+</span>
+</div>
+</td>
+</tr>
+<!-- Row 6 -->
+<tr class="hover:bg-[#F8F9FB]/60 transition-colors">
+<td class="py-2.5 px-3 text-center font-mono text-slate-500 font-medium">06</td>
+<td class="py-2.5 px-3">
+<span class="inline-block px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-medium border border-slate-300">免赔额临界</span>
+</td>
+<td class="py-2.5 px-3 font-mono text-[12px] text-slate-800 break-all">
+<span class="bg-[#F8F9FB] px-1.5 py-0.5 rounded border border-[#E4E7EC] inline-block">claim_amount = 10,001</span>
+</td>
+<td class="py-2.5 px-3">
+<div class="inline-flex gap-1.5 p-0.5 bg-[#F4F5F7] rounded-md border border-[#E4E7EC]">
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded bg-emerald-50 text-emerald-900 border border-emerald-300 font-medium shadow-sm transition-colors" type="button">符合赔付</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 transition-colors" type="button">等待期拒赔</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 transition-colors" type="button">需追问补槽</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 transition-colors" type="button">异常阻断</button>
+</div>
+</td>
+</tr>
+<!-- Row 7 -->
+<tr class="hover:bg-[#F8F9FB]/60 transition-colors">
+<td class="py-2.5 px-3 text-center font-mono text-slate-500 font-medium">07</td>
+<td class="py-2.5 px-3">
+<span class="inline-block px-1.5 py-0.5 rounded bg-[#FDF4E6] text-[#C77A0A] text-[11px] font-medium border border-[#C77A0A]/20">缺值</span>
+</td>
+<td class="py-2.5 px-3 font-mono text-[12px] text-slate-800 break-all">
+<span class="bg-[#F8F9FB] px-1.5 py-0.5 rounded border border-[#E4E7EC] text-slate-500 inline-block">incident_date = null</span>
+</td>
+<td class="py-2.5 px-3">
+<div class="inline-flex gap-1.5 p-0.5 bg-[#F4F5F7] rounded-md border border-[#E4E7EC]">
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 transition-colors" type="button">符合赔付</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 transition-colors" type="button">等待期拒赔</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded bg-amber-50 text-amber-900 border border-amber-300 font-medium shadow-sm transition-colors" type="button">需追问补槽</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 transition-colors" type="button">异常阻断</button>
+</div>
+</td>
+</tr>
+<!-- Row 8 (Unselected) -->
+<tr class="bg-amber-50/30 hover:bg-amber-50/50 transition-colors">
+<td class="py-2.5 px-3 text-center font-mono text-amber-700 font-bold">08</td>
+<td class="py-2.5 px-3">
+<span class="inline-block px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-medium border border-amber-300">跨时区</span>
+</td>
+<td class="py-2.5 px-3 font-mono text-[11px] text-slate-800 break-all">
+<div class="bg-white p-1 rounded border border-amber-200 leading-tight">
+<div>incident_at = "2025-03-31T23:30+08:00"</div>
+<div class="text-slate-500">business_tz = "Asia/Shanghai"</div>
+</div>
+</td>
+<td class="py-2.5 px-3">
+<div class="flex items-center gap-2">
+<div class="inline-flex gap-1.5 p-0.5 bg-white rounded-md border border-amber-300 shadow-sm">
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors" type="button">符合赔付</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors" type="button">等待期拒赔</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors" type="button">需追问补槽</button>
+<button class="px-2.5 py-1 text-xs whitespace-nowrap rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 transition-colors" type="button">异常阻断</button>
+</div>
+<span class="text-[10px] text-amber-700 font-medium animate-pulse flex items-center gap-0.5 whitespace-nowrap">
+<span class="material-symbols-outlined text-[12px]">edit_note</span>待点选
+</span>
+</div>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+<!-- Table Footer Bar -->
+<div class="p-3.5 border-t border-[#E4E7EC] bg-[#F8F9FB] flex flex-wrap items-center justify-between gap-3">
+<div class="flex items-center gap-3">
+<div class="flex flex-col gap-1">
+<span class="text-xs text-slate-700 font-medium">已独立完成 5/8 边界用例点选 (完成度 62.5%)</span>
+<div class="w-48 h-1.5 bg-[#E4E7EC] rounded-full overflow-hidden">
+<div class="bg-[#3B4FD8] h-full rounded-full" style="width: 62.5%"></div>
+</div>
+</div>
+</div>
+<div class="flex items-center gap-2">
+<button class="h-8 px-3 rounded border border-[#D0D5DD] bg-white text-slate-700 hover:bg-slate-50 font-medium text-xs shadow-sm transition" type="button">
+            保存草稿
+          </button>
+<button class="h-8 px-4 rounded bg-[#3B4FD8] hover:bg-[#2F3FB8] text-white font-medium text-xs shadow-sm transition flex items-center gap-1.5" type="button">
+<span class="material-symbols-outlined text-[15px]">send</span>
+<span>提交盲审</span>
+</button>
+</div>
+</div>
+</main>
+<!-- RIGHT COLUMN (工程门禁质检) -->
+<aside class="lg:col-span-3 bg-white flex flex-col p-4 space-y-4 overflow-y-auto">
+<div class="flex items-center justify-between pb-3 border-b border-[#E4E7EC]">
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-[18px] text-[#12805C]">verified</span>
+<h2 class="font-semibold text-slate-900 text-sm">工程门禁质检</h2>
+</div>
+<span class="text-[11px] font-mono text-[#12805C] bg-[#E7F5EF] px-1.5 py-0.5 rounded border border-[#12805C]/30 font-medium">RUN #1042</span>
+</div>
+<!-- Pass Metric Card -->
+<div class="bg-[#F8F9FB] border border-[#E4E7EC] rounded-lg p-3 flex items-center justify-between">
+<div>
+<div class="text-[11px] text-slate-500 font-medium">盲审真值通过率</div>
+<div class="font-mono text-xl font-bold text-slate-900 mt-0.5">8 / 8 通过</div>
+<div class="text-[11px] text-[#12805C] font-medium flex items-center gap-1 mt-0.5">
+<span class="material-symbols-outlined text-[13px]">check_circle</span>
+<span>双向 AST 校准已通过</span>
+</div>
+</div>
+<div class="w-10 h-10 rounded-full bg-[#E7F5EF] text-[#12805C] flex items-center justify-center border border-[#12805C]/20">
+<span class="material-symbols-outlined text-[20px]">task_alt</span>
+</div>
+</div>
+<!-- AST Mutmut Test Card -->
+<div class="border border-[#E4E7EC] rounded-lg p-3 bg-white space-y-2.5">
+<div class="flex items-center justify-between">
+<div class="text-xs font-semibold text-slate-800">AST 比较符变异测试</div>
+<span class="text-[10px] font-mono bg-[#E7F5EF] text-[#12805C] px-1.5 py-0.5 rounded font-medium border border-[#12805C]/20">
+            6/6 变异体已杀死 (100%)
+          </span>
+</div>
+<div class="text-[11px] font-mono text-slate-500">expr.py · 自研 AST 变异器 (Mutmut Engine)</div>
+<div class="space-y-1.5 pt-1">
+<div class="flex items-center justify-between p-1.5 bg-[#F8F9FB] rounded border border-[#E4E7EC] font-mono text-[11px]">
+<span class="text-slate-700">days &gt;= 90 → days &gt; 90</span>
+<span class="text-[#12805C] font-medium">KILLED</span>
+</div>
+<div class="flex items-center justify-between p-1.5 bg-[#F8F9FB] rounded border border-[#E4E7EC] font-mono text-[11px]">
+<span class="text-slate-700">days &gt;= 90 → days &gt;= 89</span>
+<span class="text-[#12805C] font-medium">KILLED</span>
+</div>
+<div class="flex items-center justify-between p-1.5 bg-[#F8F9FB] rounded border border-[#E4E7EC] font-mono text-[11px]">
+<span class="text-slate-700">days &gt;= 90 → days &gt;= 91</span>
+<span class="text-[#12805C] font-medium">KILLED</span>
+</div>
+<div class="flex items-center justify-between p-1.5 bg-[#F8F9FB] rounded border border-[#E4E7EC] font-mono text-[11px]">
+<span class="text-slate-700">amount &gt; 10000 → amount &gt;= 10000</span>
+<span class="text-[#12805C] font-medium">KILLED</span>
+</div>
+<div class="flex items-center justify-between p-1.5 bg-[#F8F9FB] rounded border border-[#E4E7EC] font-mono text-[11px]">
+<span class="text-slate-700">amount &gt; 10000 → amount &gt; 9999</span>
+<span class="text-[#12805C] font-medium">KILLED</span>
+</div>
+<div class="flex items-center justify-between p-1.5 bg-[#F8F9FB] rounded border border-[#E4E7EC] font-mono text-[11px]">
+<span class="text-slate-700">amount &gt; 10000 → amount &gt; 10001</span>
+<span class="text-[#12805C] font-medium">KILLED</span>
+</div>
+</div>
+</div>
+<!-- Warning Callout -->
+<div class="border border-[#B76E00]/30 bg-[#FFF6E5] rounded-lg p-2.5 text-xs text-[#B76E00] flex gap-2">
+<span class="material-symbols-outlined text-[16px] text-[#B76E00] shrink-0 mt-0.5">warning</span>
+<div class="space-y-0.5">
+<div class="font-mono text-[11px] font-bold">rule_boundary_untested</div>
+<div class="text-[11px] text-amber-900 leading-snug">跨时区分区未覆盖 (边界测例 #08 待完成专家盲审)</div>
+</div>
+</div>
+<!-- Property Testing Badges -->
+<div class="space-y-1.5 pt-1">
+<div class="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">形式化性质推演 (Property Testing)</div>
+<div class="flex flex-col gap-1.5 font-mono text-[11px]">
+<div class="p-1.5 bg-[#F8F9FB] rounded border border-[#E4E7EC] text-slate-700 flex items-center justify-between">
+<span>hypothesis 单调性</span>
+<span class="text-[#12805C] font-medium">✓ 1000次通过</span>
+</div>
+<div class="p-1.5 bg-[#F8F9FB] rounded border border-[#E4E7EC] text-slate-700 flex items-center justify-between">
+<span>区间属性 [0, total_amount]</span>
+<span class="text-[#12805C] font-medium">✓ 通过</span>
+</div>
+</div>
+</div>
+<!-- Gatekeeper Action Area -->
+<div class="pt-2 mt-auto space-y-2 border-t border-[#E4E7EC]">
+<button class="w-full py-2 px-3 rounded bg-slate-100 border border-[#D0D5DD] text-slate-400 font-medium text-xs cursor-not-allowed flex items-center justify-center gap-1.5 shadow-whisper" disabled="" type="button">
+<span class="material-symbols-outlined text-[15px]">lock</span>
+<span>批准并入 approved_truth 场景库</span>
+</button>
+<p class="text-[10px] text-slate-500 leading-tight text-center">
+          门禁条件: 需达成 8/8 盲审点选且 AST 变异击杀率 100%
+        </p>
+</div>
+</aside>
+</div>
+</div></main></body></html>

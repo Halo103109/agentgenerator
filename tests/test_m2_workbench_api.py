@@ -62,8 +62,9 @@ def test_cpic_full_readonly_chain(workbench):
     assert len(applied["applied"]) == 21 and applied["revision"] == 2 and not applied["failed"]
     view = applied["session"]
     meta = view["field_meta"]["nodes.n_cpic_s4.api.operation_id"]
-    assert meta["status"] == "ai_prefilled" and meta["confidence"] == "high"
+    assert meta["status"] == "unconfirmed" and meta["confidence"] == "high"
     assert meta["provenance"] == "history_assembly+openapi"
+    assert "correction" not in view
     assert gap_ids(view, "blocking") == {"node_not_accepted:n_cpic_s8"}
     assert {"secret_not_configured:n_cpic_s4", "api_not_verified:n_cpic_s4"} <= gap_ids(view)
     assert view["capabilities"][0]["capability_id"] == "cpic_core"
@@ -177,7 +178,7 @@ def test_optimistic_lock_dry_run_and_invalidation(workbench):
     r = c.post(f"/api/sessions/{sid}/patches", json={"base_revision": rev, "ops": [
         {"op": "update_node_config", "node_id": "n_cpic_s6", "api": {"timeout_s": 3}}]}).json()
     assert r["invalidated_nodes"] == [] and r["session"]["verifications"]["n_cpic_s6"]["status"] == "verified"
-    assert r["session"]["field_meta"]["nodes.n_cpic_s6.api.timeout_s"]["status"] == "user_confirmed"
+    assert r["session"]["field_meta"]["nodes.n_cpic_s6.api.timeout_s"]["status"] == "confirmed"
 
     # 过期的 base_revision → 409
     stale = c.post(f"/api/sessions/{sid}/patches", json={"base_revision": rev, "ops": [
@@ -368,11 +369,11 @@ def test_vault_secrets_survive_restart_and_reach_runtime(make_workbench, tmp_pat
     assert c2.get(f"/api/sessions/{sid}").status_code == 404
 
 
-def test_workflow_import_is_persisted_for_m1_endpoints(make_workbench):
+def test_workflow_persisted_across_restart(make_workbench):
     c = make_workbench()
-    wf = c.post("/api/workflows/import", json=json.loads(SAMPLE2.read_text(encoding="utf-8"))).json()["workflow_id"]
-    c2 = make_workbench()  # 重启后 M1 接口仍能用已导入的工作流
-    assert c2.post("/api/specs/build", json={"workflow_id": wf}).status_code == 200
+    first = c.post("/api/sessions", json={"workflow": json.loads(SAMPLE2.read_text(encoding="utf-8"))}).json()
+    wf = first["session"]["workflow_id"]
+    c2 = make_workbench()  # 重启后工作流快照仍在，可直接按 workflow_id 新建会话
     assert c2.get("/api/workflows").json()[0]["workflow_id"] == wf
     s = c2.post("/api/sessions", json={"workflow_id": wf}).json()
     assert s["session"]["workflow_id"] == wf and s["session"]["title"] == "值班水情处置流程"

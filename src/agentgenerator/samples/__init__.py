@@ -12,9 +12,12 @@ from typing import Any
 
 import yaml
 
-__all__ = ["Sample", "SAMPLES", "load_sample_workflow", "load_sample_history"]
+__all__ = ["Sample", "SAMPLES", "SAMPLES_DIR", "CPIC_SCENARIOS_FILE", "load_sample_workflow", "load_sample_history",
+           "build_sample_spec", "compile_sample"]
 
 _DIR = Path(__file__).parent
+SAMPLES_DIR = _DIR
+CPIC_SCENARIOS_FILE = _DIR / "cpic_scenarios.yaml"   # CPIC scenarios.yaml v1 行为快照（复制到生成包 tests/ 下运行）
 
 
 @dataclass(frozen=True)
@@ -67,3 +70,27 @@ def load_sample_history(key: str) -> dict[str, Any] | None:
     if sample.history_file is None:
         return None
     return yaml.safe_load((_DIR / sample.history_file).read_text(encoding="utf-8"))
+
+
+def build_sample_spec(key: str, *, assembled: bool = True) -> Any:
+    """离线构建样例 Spec（OpenAPI 取自内置模拟后台，不联网）。
+
+    ``assembled=False`` 时不带历史装配单，即“导入初始 Spec 快照”（离线纠错率审计的基线）。
+    """
+    from agentgenerator.importer import import_workflow_json
+    from agentgenerator.ir_to_spec import ir_to_spec
+    from agentgenerator.mock_cpic.app import create_app
+    from agentgenerator.openapi_client import parse_openapi
+
+    sample = SAMPLES[key]
+    ir = import_workflow_json(_DIR / sample.workflow_file)
+    history = load_sample_history(key) if assembled else None
+    docs = {"cpic_core": parse_openapi(create_app().openapi())} if key == "cpic" and history else None
+    return ir_to_spec(ir, history, openapi_docs=docs)
+
+
+def compile_sample(key: str, output_root: str | Path) -> Any:
+    """把装配完成的样例编译到 ``output_root``，返回 CompileResult。"""
+    from agentgenerator.compiler import compile_spec
+
+    return compile_spec(build_sample_spec(key), output_root)

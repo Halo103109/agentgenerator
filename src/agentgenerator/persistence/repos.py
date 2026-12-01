@@ -5,7 +5,6 @@ import json
 import secrets as _secrets
 from typing import Any, Iterable
 
-from agentgenerator.models.diagnostics import Diagnostic
 from agentgenerator.models.ir import WorkflowIR
 from agentgenerator.models.spec import AgentSpec
 from agentgenerator.models.workbench import (
@@ -49,7 +48,7 @@ class RevisionConflictError(RuntimeError):
 
 
 # ---------------------------------------------------------------------------
-# 工作流导入快照 + 永久含错源哈希
+# 工作流导入快照
 # ---------------------------------------------------------------------------
 class WorkflowRepo:
     def __init__(self, db: WorkspaceDB):
@@ -71,10 +70,6 @@ class WorkflowRepo:
                     "INSERT OR IGNORE INTO workflow_snapshots(source_hash, workflow_id, name, ir_json, imported_at) "
                     "VALUES (?, ?, ?, ?, ?)",
                     (ir.source_hash, key, ir.name, ir_json, now))
-            if errors:
-                conn.execute(
-                    "INSERT OR REPLACE INTO tainted_sources(source_hash, diagnostics, recorded_at) VALUES (?, ?, ?)",
-                    (ir.source_hash, _dumps([d.model_dump() for d in errors]), now))
 
     def get(self, key: str) -> WorkflowIR | None:
         row = self.db.query_one("SELECT ir_json FROM workflows WHERE workflow_id = ?", (key,))
@@ -94,19 +89,6 @@ class WorkflowRepo:
                              "ORDER BY imported_at DESC")
         return [{"workflow_id": r["workflow_id"], "name": r["name"], "source_hash": r["source_hash"],
                  "import_errors": json.loads(r["import_errors"]), "imported_at": r["imported_at"]} for r in rows]
-
-    def tainted(self, source_hash: str) -> list[Diagnostic]:
-        if not source_hash:
-            return []
-        row = self.db.query_one("SELECT diagnostics FROM tainted_sources WHERE source_hash = ?", (source_hash,))
-        return [Diagnostic.model_validate(d) for d in json.loads(row["diagnostics"])] if row else []
-
-    def import_errors_for(self, workflow_id: str | None, source_hash: str | None) -> list[Diagnostic]:
-        """当前快照中 workflow_id 或 source_hash 命中的工作流的 error 级诊断。"""
-        rows = self.db.query("SELECT import_errors FROM workflows WHERE (? IS NOT NULL AND workflow_id = ?) "
-                             "OR (? IS NOT NULL AND source_hash = ?)",
-                             (workflow_id, workflow_id, source_hash, source_hash))
-        return [Diagnostic.model_validate(d) for r in rows for d in json.loads(r["import_errors"])]
 
 
 # ---------------------------------------------------------------------------

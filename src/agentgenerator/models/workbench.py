@@ -8,12 +8,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .spec import AgentSpec
 
 Confidence = Literal["high", "medium", "low"]
-FieldStatus = Literal["imported", "auto_draft", "ai_prefilled", "user_confirmed", "chat_applied"]
+FieldStatus = Literal["unconfirmed", "confirmed"]
 GapSeverity = Literal["blocking", "warning"]
 OwnerRole = Literal["business", "dev"]
 TicketStatus = Literal["open", "in_progress", "resolved"]
@@ -21,6 +21,14 @@ VerificationStatus = Literal["verified", "mock_verified", "failed", "invalidated
 ProposalStatus = Literal["pending", "applied", "dismissed"]
 
 CONFIDENCE_RANK: dict[str, int] = {"low": 0, "medium": 1, "high": 2}
+
+_LEGACY_FIELD_STATUS: dict[str, FieldStatus] = {
+    "imported": "unconfirmed",
+    "auto_draft": "unconfirmed",
+    "ai_prefilled": "unconfirmed",
+    "user_confirmed": "confirmed",
+    "chat_applied": "confirmed",
+}
 
 
 def utcnow() -> str:
@@ -31,14 +39,21 @@ def utcnow() -> str:
 # 逐字段出处 / 置信度
 # ---------------------------------------------------------------------------
 class FieldMeta(BaseModel):
-    """Spec 中某个字段（如 ``nodes.n_cpic_s4.api.timeout_s``）的来源与把握程度。"""
+    """Spec 中某个字段（如 ``nodes.n_cpic_s4.api.timeout_s``）的来源与确认状态。"""
 
     provenance: str                       # 出处：upstream / openapi / history_assembly / llm / user / chat ...
     confidence: Confidence | None = None
-    status: FieldStatus = "imported"
+    status: FieldStatus = "unconfirmed"
     detail: str = ""                      # 人话说明（如“上游属性「接口名称」= getPolicy”）
     updated_at: str = Field(default_factory=utcnow)
     revision: int = 0
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _coerce_legacy_status(cls, value: Any) -> Any:
+        if isinstance(value, str) and value in _LEGACY_FIELD_STATUS:
+            return _LEGACY_FIELD_STATUS[value]
+        return value
 
 
 # ---------------------------------------------------------------------------
@@ -75,21 +90,8 @@ class Gap(BaseModel):
     ticket_status: TicketStatus | None = None
 
 
-class CorrectionRate(BaseModel):
-    """上游纠错率 = 阶段 2 被修改的节点 + 边 ÷ 导入总节点 + 边。"""
-
-    rate: float
-    changed_nodes: list[str] = Field(default_factory=list)
-    changed_edges: list[str] = Field(default_factory=list)
-    total: int = 0
-    threshold: float = 0.35
-    degraded: bool = False
-    message: str = ""
-
-
 class GapReport(BaseModel):
     gaps: list[Gap]
-    correction: CorrectionRate
     blocking: int = 0
     warning: int = 0
     business: int = 0
@@ -182,7 +184,7 @@ class WorkbenchSession(BaseModel):
     spec: AgentSpec
     revision: int = 0
     row_version: int = 0                      # 数据库行级乐观锁（非 Spec 保存也单调递增，防并发静默互盖）
-    baseline_spec: AgentSpec                  # 原始导入基线（用于 Diff 与上游纠错率）
+    baseline_spec: AgentSpec                  # 原始导入基线（用于 Diff）
     messages: list[ChatMessage] = Field(default_factory=list)
     field_meta: dict[str, FieldMeta] = Field(default_factory=dict)
     history_assembly: dict[str, Any] | None = None   # 历史装配单（AI 预填的高把握来源之一）

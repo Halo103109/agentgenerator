@@ -56,7 +56,7 @@ export interface Gap {
 export interface FieldMeta {
   provenance: string
   confidence: Confidence | null
-  status: 'imported' | 'auto_draft' | 'ai_prefilled' | 'user_confirmed' | 'chat_applied'
+  status: 'unconfirmed' | 'confirmed'
   detail: string
   updated_at: string
   revision: number
@@ -175,7 +175,7 @@ export interface SpecNode {
   name: string
   execution_type: ExecType
   needs_review?: boolean
-  rule?: { assignments: { field: string; expr: string }[]; description: string }
+  rule?: { assignments: { field: string; expr: string; nullable?: boolean; on_error?: 'halt' | 'set_null' }[]; description: string; on_error?: 'halt' | 'set_null' }
   api?: ApiConfig
   agent?: { instruction: string; reads: string[]; writes: string[]; max_attempts: number }
   human?: { title: string; show_fields: string[]; decision_field: string }
@@ -234,7 +234,6 @@ export interface SessionView {
   workflow: { name: string | null; description: string | null; source_hash: string | null; diagnostics: unknown[] }
   gaps: Gap[]
   gap_summary: { total: number; blocking: number; warning: number; business: number; dev: number }
-  correction: { rate: number; changed_nodes: string[]; changed_edges: string[]; total: number; threshold: number; degraded: boolean; message: string }
   field_meta: Record<string, FieldMeta>
   verifications: Record<string, { status: VerificationStatus | 'none'; current: boolean; record: VerificationRecord | null }>
   tickets: DevTicket[]

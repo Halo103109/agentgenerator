@@ -1,0 +1,1174 @@
+# 太平洋医疗险理赔试点 —— scenarios.yaml v1 行为快照（CPIC 主要业务与异常路径）
+# 由本地模拟后台 + 脚本化 LLM 录制；接口数据均为脱敏示例数据（姓名已打码，无真实证件号 / 凭证）。
+# 使用：拷到生成包 tests/scenarios.yaml，运行 pytest tests/test_scenarios.py。本文件不进入 SPEC_HASH。
+schema_version: 1
+bot: cpic_claim_assistant
+business_now: '2026-11-30'
+business_tz: Asia/Shanghai
+scenarios:
+- id: valid_approved
+  description: 有效保单住院、经社保结算：预审 eligible → 人工批准 → 答复
+  user_input: VALID 用户来访（脱敏）
+  llm_responses:
+  - intent: precheck
+    policy_no: CPIC-2025-001
+    incident_type: illness
+    visit_type: inpatient
+    incident_date: '2026-06-10'
+    hospital_name: 北京协和医院
+    total_amount: 25,000元
+    social_insurance_settled: 是
+  - reply: '答复：{"precheck_status": "eligible", "estimated_payout": 15000.0, "human_approved": true}'
+  http_mocks:
+  - method: GET
+    path: /policies/CPIC-2025-001
+    status: 200
+    json:
+      policy_no: CPIC-2025-001
+      product_name: 太平洋百万医疗险（示例）
+      insured_name: 张*
+      status: 有效
+      effective_date: '2025-01-01'
+      coverage_start: '2025-01-01'
+      coverage_end: '2026-12-31'
+      waiting_period_days: 90
+      annual_deductible: 10000.0
+      hospital_requirement: 二级及以上公立医院普通部
+      payout_ratio_with_social: 1.0
+      payout_ratio_without_social: 0.6
+      paperless_threshold: 3000.0
+  - method: GET
+    path: /hospitals/check
+    query:
+      name: 北京协和医院
+    status: 200
+    json:
+      name: 北京协和医院
+      found: true
+      level: 三级甲等
+      ownership: 公立
+      department: 普通部
+      compliant: true
+      reason: 二级及以上公立医院普通部，符合要求
+  resume:
+    approved: true
+  expect:
+    status: completed
+    interrupt_node: n_cpic_s8
+    state:
+      intent: precheck
+      precheck_status: eligible
+      in_coverage: true
+      in_waiting_period: false
+      waiting_days_required: 90
+      days_since_effective: 525
+      hospital_ok: true
+      estimated_payout: 15000.0
+      needs_original_docs: true
+      human_approved: true
+      api_outcomes:
+        n_cpic_s4: success
+        n_cpic_s6: success
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s4
+    - n_cpic_s5
+    - n_cpic_s6
+    - n_cpic_s7
+    - n_cpic_s8
+    - n_cpic_s9
+    forbidden_nodes:
+    - n_cpic_s3
+    api_calls:
+    - getPolicy
+    - checkHospital
+    forbidden_api_calls:
+    - getClaim
+    reply_contains:
+    - 答复：
+    - '"precheck_status": "eligible"'
+- id: valid_rejected
+  description: 有效保单 eligible → 人工拒绝：human_approved=false，答复只说明待复核
+  user_input: VALID 用户来访（脱敏）
+  llm_responses:
+  - intent: precheck
+    policy_no: CPIC-2025-001
+    incident_type: illness
+    visit_type: inpatient
+    incident_date: '2026-06-10'
+    hospital_name: 北京协和医院
+    total_amount: 25,000元
+    social_insurance_settled: 是
+  - reply: '答复：{"precheck_status": "eligible", "estimated_payout": 15000.0, "human_approved": false}'
+  http_mocks:
+  - method: GET
+    path: /policies/CPIC-2025-001
+    status: 200
+    json:
+      policy_no: CPIC-2025-001
+      product_name: 太平洋百万医疗险（示例）
+      insured_name: 张*
+      status: 有效
+      effective_date: '2025-01-01'
+      coverage_start: '2025-01-01'
+      coverage_end: '2026-12-31'
+      waiting_period_days: 90
+      annual_deductible: 10000.0
+      hospital_requirement: 二级及以上公立医院普通部
+      payout_ratio_with_social: 1.0
+      payout_ratio_without_social: 0.6
+      paperless_threshold: 3000.0
+  - method: GET
+    path: /hospitals/check
+    query:
+      name: 北京协和医院
+    status: 200
+    json:
+      name: 北京协和医院
+      found: true
+      level: 三级甲等
+      ownership: 公立
+      department: 普通部
+      compliant: true
+      reason: 二级及以上公立医院普通部，符合要求
+  resume:
+    approved: false
+    comment: 金额需复核
+  expect:
+    status: completed
+    interrupt_node: n_cpic_s8
+    state:
+      intent: precheck
+      precheck_status: eligible
+      in_coverage: true
+      in_waiting_period: false
+      waiting_days_required: 90
+      days_since_effective: 525
+      hospital_ok: true
+      estimated_payout: 15000.0
+      needs_original_docs: true
+      human_approved: false
+      api_outcomes:
+        n_cpic_s4: success
+        n_cpic_s6: success
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s4
+    - n_cpic_s5
+    - n_cpic_s6
+    - n_cpic_s7
+    - n_cpic_s8
+    - n_cpic_s9
+    forbidden_nodes:
+    - n_cpic_s3
+    api_calls:
+    - getPolicy
+    - checkHospital
+    forbidden_api_calls:
+    - getClaim
+    reply_contains:
+    - 答复：
+    - '"precheck_status": "eligible"'
+- id: valid_tampered_hash
+  description: 人工批准但 payload_hash 被篡改：视为未通过（确认必须绑定载荷）
+  user_input: VALID 用户来访（脱敏）
+  llm_responses:
+  - intent: precheck
+    policy_no: CPIC-2025-001
+    incident_type: illness
+    visit_type: inpatient
+    incident_date: '2026-06-10'
+    hospital_name: 北京协和医院
+    total_amount: 25,000元
+    social_insurance_settled: 是
+  - reply: '答复：{"precheck_status": "eligible", "estimated_payout": 15000.0, "human_approved": false}'
+  http_mocks:
+  - method: GET
+    path: /policies/CPIC-2025-001
+    status: 200
+    json:
+      policy_no: CPIC-2025-001
+      product_name: 太平洋百万医疗险（示例）
+      insured_name: 张*
+      status: 有效
+      effective_date: '2025-01-01'
+      coverage_start: '2025-01-01'
+      coverage_end: '2026-12-31'
+      waiting_period_days: 90
+      annual_deductible: 10000.0
+      hospital_requirement: 二级及以上公立医院普通部
+      payout_ratio_with_social: 1.0
+      payout_ratio_without_social: 0.6
+      paperless_threshold: 3000.0
+  - method: GET
+    path: /hospitals/check
+    query:
+      name: 北京协和医院
+    status: 200
+    json:
+      name: 北京协和医院
+      found: true
+      level: 三级甲等
+      ownership: 公立
+      department: 普通部
+      compliant: true
+      reason: 二级及以上公立医院普通部，符合要求
+  resume:
+    approved: true
+    payload_hash: tampered-0000
+  expect:
+    status: completed
+    interrupt_node: n_cpic_s8
+    state:
+      intent: precheck
+      precheck_status: eligible
+      in_coverage: true
+      in_waiting_period: false
+      waiting_days_required: 90
+      days_since_effective: 525
+      hospital_ok: true
+      estimated_payout: 15000.0
+      needs_original_docs: true
+      human_approved: false
+      api_outcomes:
+        n_cpic_s4: success
+        n_cpic_s6: success
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s4
+    - n_cpic_s5
+    - n_cpic_s6
+    - n_cpic_s7
+    - n_cpic_s8
+    - n_cpic_s9
+    forbidden_nodes:
+    - n_cpic_s3
+    api_calls:
+    - getPolicy
+    - checkHospital
+    forbidden_api_calls:
+    - getClaim
+    reply_contains:
+    - 答复：
+    - '"precheck_status": "eligible"'
+- id: valid_pending_review
+  description: eligible 后停在人工确认节点（中断待审批）
+  user_input: VALID 用户来访（脱敏）
+  llm_responses:
+  - intent: precheck
+    policy_no: CPIC-2025-001
+    incident_type: illness
+    visit_type: inpatient
+    incident_date: '2026-06-10'
+    hospital_name: 北京协和医院
+    total_amount: 25,000元
+    social_insurance_settled: 是
+  http_mocks:
+  - method: GET
+    path: /policies/CPIC-2025-001
+    status: 200
+    json:
+      policy_no: CPIC-2025-001
+      product_name: 太平洋百万医疗险（示例）
+      insured_name: 张*
+      status: 有效
+      effective_date: '2025-01-01'
+      coverage_start: '2025-01-01'
+      coverage_end: '2026-12-31'
+      waiting_period_days: 90
+      annual_deductible: 10000.0
+      hospital_requirement: 二级及以上公立医院普通部
+      payout_ratio_with_social: 1.0
+      payout_ratio_without_social: 0.6
+      paperless_threshold: 3000.0
+  - method: GET
+    path: /hospitals/check
+    query:
+      name: 北京协和医院
+    status: 200
+    json:
+      name: 北京协和医院
+      found: true
+      level: 三级甲等
+      ownership: 公立
+      department: 普通部
+      compliant: true
+      reason: 二级及以上公立医院普通部，符合要求
+  expect:
+    status: interrupted
+    interrupt_node: n_cpic_s8
+    state:
+      intent: precheck
+      precheck_status: eligible
+      in_coverage: true
+      in_waiting_period: false
+      waiting_days_required: 90
+      days_since_effective: 525
+      hospital_ok: true
+      estimated_payout: 15000.0
+      needs_original_docs: true
+      api_outcomes:
+        n_cpic_s4: success
+        n_cpic_s6: success
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s4
+    - n_cpic_s5
+    - n_cpic_s6
+    - n_cpic_s7
+    forbidden_nodes:
+    - n_cpic_s3
+    - n_cpic_s9
+    api_calls:
+    - getPolicy
+    - checkHospital
+    forbidden_api_calls:
+    - getClaim
+- id: waiting_period
+  description: 疾病出险在 90 天等待期内：不查医院、不走人工
+  user_input: WAITING 用户来访（脱敏）
+  llm_responses:
+  - intent: precheck
+    policy_no: CPIC-2026-WAIT
+    incident_type: illness
+    visit_type: outpatient
+    incident_date: '2026-11-20'
+    hospital_name: 北京协和医院
+    total_amount: 8000
+    social_insurance_settled: true
+  - reply: '答复：{"precheck_status": "waiting_period", "estimated_payout": null, "human_approved": null}'
+  http_mocks:
+  - method: GET
+    path: /policies/CPIC-2026-WAIT
+    status: 200
+    json:
+      policy_no: CPIC-2026-WAIT
+      product_name: 太平洋百万医疗险（示例）
+      insured_name: 李*
+      status: 有效
+      effective_date: '2026-10-01'
+      coverage_start: '2026-10-01'
+      coverage_end: '2027-09-30'
+      waiting_period_days: 90
+      annual_deductible: 10000.0
+      hospital_requirement: 二级及以上公立医院普通部
+      payout_ratio_with_social: 1.0
+      payout_ratio_without_social: 0.6
+      paperless_threshold: 3000.0
+  expect:
+    status: completed
+    state:
+      intent: precheck
+      precheck_status: waiting_period
+      in_coverage: true
+      in_waiting_period: true
+      waiting_days_required: 90
+      days_since_effective: 50
+      api_outcomes:
+        n_cpic_s4: success
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s4
+    - n_cpic_s5
+    - n_cpic_s9
+    forbidden_nodes:
+    - n_cpic_s3
+    - n_cpic_s6
+    - n_cpic_s7
+    - n_cpic_s8
+    api_calls:
+    - getPolicy
+    forbidden_api_calls:
+    - checkHospital
+    - getClaim
+    reply_contains:
+    - 答复：
+    - '"precheck_status": "waiting_period"'
+- id: waiting_period_business_clock
+  description: 未给出险日期：按固定业务时钟 today()=business_now 计算等待期（确定性回放）
+  user_input: CUSTOM 用户来访（脱敏）
+  llm_responses:
+  - intent: precheck
+    policy_no: CPIC-2026-WAIT
+    incident_type: illness
+    visit_type: outpatient
+    hospital_name: 北京协和医院
+    total_amount: 8000
+    social_insurance_settled: true
+  - reply: '答复：{"precheck_status": "waiting_period", "estimated_payout": null, "human_approved": null}'
+  http_mocks:
+  - method: GET
+    path: /policies/CPIC-2026-WAIT
+    status: 200
+    json:
+      policy_no: CPIC-2026-WAIT
+      product_name: 太平洋百万医疗险（示例）
+      insured_name: 李*
+      status: 有效
+      effective_date: '2026-10-01'
+      coverage_start: '2026-10-01'
+      coverage_end: '2027-09-30'
+      waiting_period_days: 90
+      annual_deductible: 10000.0
+      hospital_requirement: 二级及以上公立医院普通部
+      payout_ratio_with_social: 1.0
+      payout_ratio_without_social: 0.6
+      paperless_threshold: 3000.0
+  expect:
+    status: completed
+    state:
+      intent: precheck
+      precheck_status: waiting_period
+      in_coverage: true
+      in_waiting_period: true
+      waiting_days_required: 90
+      days_since_effective: 60
+      api_outcomes:
+        n_cpic_s4: success
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s4
+    - n_cpic_s5
+    - n_cpic_s9
+    forbidden_nodes:
+    - n_cpic_s3
+    - n_cpic_s6
+    - n_cpic_s7
+    - n_cpic_s8
+    api_calls:
+    - getPolicy
+    forbidden_api_calls:
+    - checkHospital
+    - getClaim
+    reply_contains:
+    - 答复：
+    - '"precheck_status": "waiting_period"'
+- id: accident_in_wait
+  description: 意外出险无等待期：未经社保 60% → 12000 → 人工批准
+  user_input: ACCIDENT_IN_WAIT 用户来访（脱敏）
+  llm_responses:
+  - intent: precheck
+    policy_no: CPIC-2026-WAIT
+    incident_type: accident
+    visit_type: inpatient
+    incident_date: '2026-11-20'
+    hospital_name: 上海瑞金医院
+    total_amount: 30000
+    social_insurance_settled: false
+  - reply: '答复：{"precheck_status": "eligible", "estimated_payout": 12000.0, "human_approved": true}'
+  http_mocks:
+  - method: GET
+    path: /policies/CPIC-2026-WAIT
+    status: 200
+    json:
+      policy_no: CPIC-2026-WAIT
+      product_name: 太平洋百万医疗险（示例）
+      insured_name: 李*
+      status: 有效
+      effective_date: '2026-10-01'
+      coverage_start: '2026-10-01'
+      coverage_end: '2027-09-30'
+      waiting_period_days: 90
+      annual_deductible: 10000.0
+      hospital_requirement: 二级及以上公立医院普通部
+      payout_ratio_with_social: 1.0
+      payout_ratio_without_social: 0.6
+      paperless_threshold: 3000.0
+  - method: GET
+    path: /hospitals/check
+    query:
+      name: 上海瑞金医院
+    status: 200
+    json:
+      name: 上海瑞金医院
+      found: true
+      level: 三级甲等
+      ownership: 公立
+      department: 普通部
+      compliant: true
+      reason: 二级及以上公立医院普通部，符合要求
+  resume:
+    approved: true
+  expect:
+    status: completed
+    interrupt_node: n_cpic_s8
+    state:
+      intent: precheck
+      precheck_status: eligible
+      in_coverage: true
+      in_waiting_period: false
+      waiting_days_required: 0
+      days_since_effective: 50
+      hospital_ok: true
+      estimated_payout: 12000.0
+      needs_original_docs: true
+      human_approved: true
+      api_outcomes:
+        n_cpic_s4: success
+        n_cpic_s6: success
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s4
+    - n_cpic_s5
+    - n_cpic_s6
+    - n_cpic_s7
+    - n_cpic_s8
+    - n_cpic_s9
+    forbidden_nodes:
+    - n_cpic_s3
+    api_calls:
+    - getPolicy
+    - checkHospital
+    forbidden_api_calls:
+    - getClaim
+    reply_contains:
+    - 答复：
+    - '"precheck_status": "eligible"'
+- id: policy_inactive
+  description: 已失效保单：policy_inactive
+  user_input: EXPIRED 用户来访（脱敏）
+  llm_responses:
+  - intent: precheck
+    policy_no: CPIC-2020-EXP
+    incident_type: illness
+    incident_date: '2026-05-01'
+    hospital_name: 北京协和医院
+    total_amount: 20000
+  - reply: '答复：{"precheck_status": "policy_inactive", "estimated_payout": null, "human_approved": null}'
+  http_mocks:
+  - method: GET
+    path: /policies/CPIC-2020-EXP
+    status: 200
+    json:
+      policy_no: CPIC-2020-EXP
+      product_name: 太平洋住院医疗险（示例）
+      insured_name: 王*
+      status: 已失效
+      effective_date: '2020-03-01'
+      coverage_start: '2020-03-01'
+      coverage_end: '2021-02-28'
+      waiting_period_days: 90
+      annual_deductible: 10000.0
+      hospital_requirement: 二级及以上公立医院普通部
+      payout_ratio_with_social: 1.0
+      payout_ratio_without_social: 0.6
+      paperless_threshold: 3000.0
+  expect:
+    status: completed
+    state:
+      intent: precheck
+      precheck_status: policy_inactive
+      in_coverage: false
+      in_waiting_period: false
+      waiting_days_required: 90
+      days_since_effective: 2252
+      api_outcomes:
+        n_cpic_s4: success
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s4
+    - n_cpic_s5
+    - n_cpic_s9
+    forbidden_nodes:
+    - n_cpic_s3
+    - n_cpic_s6
+    - n_cpic_s7
+    - n_cpic_s8
+    api_calls:
+    - getPolicy
+    forbidden_api_calls:
+    - checkHospital
+    - getClaim
+    reply_contains:
+    - 答复：
+    - '"precheck_status": "policy_inactive"'
+- id: policy_not_found
+  description: 保单号查无（404）：not_found 结果边直达答复
+  user_input: NOT_FOUND 用户来访（脱敏）
+  llm_responses:
+  - intent: precheck
+    policy_no: CPIC-404-NONE
+    incident_type: illness
+    incident_date: '2026-06-10'
+    hospital_name: 北京协和医院
+    total_amount: 20000
+  - reply: '答复：{"precheck_status": null, "estimated_payout": null, "human_approved": null}'
+  http_mocks:
+  - method: GET
+    path: /policies/CPIC-404-NONE
+    status: 404
+    json:
+      detail: '查无此保单: CPIC-404-NONE'
+  expect:
+    status: completed
+    state:
+      intent: precheck
+      precheck_status: null
+      api_outcomes:
+        n_cpic_s4: not_found
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s4
+    - n_cpic_s9
+    forbidden_nodes:
+    - n_cpic_s3
+    - n_cpic_s5
+    - n_cpic_s6
+    - n_cpic_s7
+    - n_cpic_s8
+    api_calls:
+    - getPolicy
+    forbidden_api_calls:
+    - checkHospital
+    - getClaim
+    reply_contains:
+    - 答复：
+- id: hospital_not_compliant
+  description: 私立诊所：hospital_not_compliant，预估赔付 0，不走人工
+  user_input: PRIVATE 用户来访（脱敏）
+  llm_responses:
+  - intent: precheck
+    policy_no: CPIC-2025-001
+    incident_type: illness
+    incident_date: '2026-06-10'
+    hospital_name: 美好私立诊所
+    total_amount: 50000
+    social_insurance_settled: true
+  - reply: '答复：{"precheck_status": "hospital_not_compliant", "estimated_payout": 0, "human_approved": null}'
+  http_mocks:
+  - method: GET
+    path: /policies/CPIC-2025-001
+    status: 200
+    json:
+      policy_no: CPIC-2025-001
+      product_name: 太平洋百万医疗险（示例）
+      insured_name: 张*
+      status: 有效
+      effective_date: '2025-01-01'
+      coverage_start: '2025-01-01'
+      coverage_end: '2026-12-31'
+      waiting_period_days: 90
+      annual_deductible: 10000.0
+      hospital_requirement: 二级及以上公立医院普通部
+      payout_ratio_with_social: 1.0
+      payout_ratio_without_social: 0.6
+      paperless_threshold: 3000.0
+  - method: GET
+    path: /hospitals/check
+    query:
+      name: 美好私立诊所
+    status: 200
+    json:
+      name: 美好私立诊所
+      found: true
+      level: 未定级
+      ownership: 私立
+      department: 普通部
+      compliant: false
+      reason: 非公立医院，标准医疗险原则上不予赔付
+  expect:
+    status: completed
+    state:
+      intent: precheck
+      precheck_status: hospital_not_compliant
+      in_coverage: true
+      in_waiting_period: false
+      waiting_days_required: 90
+      days_since_effective: 525
+      hospital_ok: false
+      estimated_payout: 0
+      needs_original_docs: true
+      api_outcomes:
+        n_cpic_s4: success
+        n_cpic_s6: success
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s4
+    - n_cpic_s5
+    - n_cpic_s6
+    - n_cpic_s7
+    - n_cpic_s9
+    forbidden_nodes:
+    - n_cpic_s3
+    - n_cpic_s8
+    api_calls:
+    - getPolicy
+    - checkHospital
+    forbidden_api_calls:
+    - getClaim
+    reply_contains:
+    - 答复：
+    - '"precheck_status": "hospital_not_compliant"'
+- id: below_deductible
+  description: 费用未超过 1 万免赔额：below_deductible
+  user_input: BELOW_DEDUCTIBLE 用户来访（脱敏）
+  llm_responses:
+  - intent: precheck
+    policy_no: CPIC-2025-001
+    incident_type: illness
+    incident_date: '2026-06-10'
+    hospital_name: 北京协和医院
+    total_amount: 6000
+    social_insurance_settled: true
+  - reply: '答复：{"precheck_status": "below_deductible", "estimated_payout": 0.0, "human_approved": null}'
+  http_mocks:
+  - method: GET
+    path: /policies/CPIC-2025-001
+    status: 200
+    json:
+      policy_no: CPIC-2025-001
+      product_name: 太平洋百万医疗险（示例）
+      insured_name: 张*
+      status: 有效
+      effective_date: '2025-01-01'
+      coverage_start: '2025-01-01'
+      coverage_end: '2026-12-31'
+      waiting_period_days: 90
+      annual_deductible: 10000.0
+      hospital_requirement: 二级及以上公立医院普通部
+      payout_ratio_with_social: 1.0
+      payout_ratio_without_social: 0.6
+      paperless_threshold: 3000.0
+  - method: GET
+    path: /hospitals/check
+    query:
+      name: 北京协和医院
+    status: 200
+    json:
+      name: 北京协和医院
+      found: true
+      level: 三级甲等
+      ownership: 公立
+      department: 普通部
+      compliant: true
+      reason: 二级及以上公立医院普通部，符合要求
+  expect:
+    status: completed
+    state:
+      intent: precheck
+      precheck_status: below_deductible
+      in_coverage: true
+      in_waiting_period: false
+      waiting_days_required: 90
+      days_since_effective: 525
+      hospital_ok: true
+      estimated_payout: 0.0
+      needs_original_docs: true
+      api_outcomes:
+        n_cpic_s4: success
+        n_cpic_s6: success
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s4
+    - n_cpic_s5
+    - n_cpic_s6
+    - n_cpic_s7
+    - n_cpic_s9
+    forbidden_nodes:
+    - n_cpic_s3
+    - n_cpic_s8
+    api_calls:
+    - getPolicy
+    - checkHospital
+    forbidden_api_calls:
+    - getClaim
+    reply_contains:
+    - 答复：
+    - '"precheck_status": "below_deductible"'
+- id: progress_query
+  description: 理赔进度查询：getClaim 成功
+  user_input: PROGRESS 用户来访（脱敏）
+  llm_responses:
+  - intent: progress_query
+    claim_id: CLM-2026-0001
+  - reply: '答复：{"precheck_status": null, "estimated_payout": null, "human_approved": null}'
+  http_mocks:
+  - method: GET
+    path: /claims/CLM-2026-0001
+    status: 200
+    json:
+      claim_id: CLM-2026-0001
+      policy_no: CPIC-2025-001
+      status: 待补件
+      stage: 受理与初审
+      pending_documents:
+      - 出院小结
+      - 住院费用汇总明细清单
+      expected_days: 补齐材料后 3–5 个工作日
+      paid_amount: null
+      updated_at: '2026-11-25T10:00:00+08:00'
+  expect:
+    status: completed
+    state:
+      intent: progress_query
+      precheck_status: null
+      api_outcomes:
+        n_cpic_s3: success
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s3
+    - n_cpic_s9
+    forbidden_nodes:
+    - n_cpic_s4
+    - n_cpic_s5
+    - n_cpic_s6
+    - n_cpic_s7
+    - n_cpic_s8
+    api_calls:
+    - getClaim
+    forbidden_api_calls:
+    - checkHospital
+    - getPolicy
+    reply_contains:
+    - 答复：
+- id: progress_404
+  description: 理赔案件号查无（404）
+  user_input: PROGRESS_404 用户来访（脱敏）
+  llm_responses:
+  - intent: progress_query
+    claim_id: CLM-9999-0000
+  - reply: '答复：{"precheck_status": null, "estimated_payout": null, "human_approved": null}'
+  http_mocks:
+  - method: GET
+    path: /claims/CLM-9999-0000
+    status: 404
+    json:
+      detail: '查无此理赔案件: CLM-9999-0000'
+  expect:
+    status: completed
+    state:
+      intent: progress_query
+      precheck_status: null
+      api_outcomes:
+        n_cpic_s3: not_found
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s3
+    - n_cpic_s9
+    forbidden_nodes:
+    - n_cpic_s4
+    - n_cpic_s5
+    - n_cpic_s6
+    - n_cpic_s7
+    - n_cpic_s8
+    api_calls:
+    - getClaim
+    forbidden_api_calls:
+    - checkHospital
+    - getPolicy
+    reply_contains:
+    - 答复：
+- id: auth_error_401
+  description: 核心系统鉴权失败（401）：auth_error 结果边，保单结果为空
+  user_input: VALID 用户来访（脱敏）
+  llm_responses:
+  - intent: precheck
+    policy_no: CPIC-2025-001
+    incident_type: illness
+    visit_type: inpatient
+    incident_date: '2026-06-10'
+    hospital_name: 北京协和医院
+    total_amount: 25,000元
+    social_insurance_settled: 是
+  - reply: '答复：{"precheck_status": null, "estimated_payout": null, "human_approved": null}'
+  http_mocks:
+  - method: GET
+    path: /policies/CPIC-2025-001
+    status: 401
+    json:
+      detail: invalid token
+  expect:
+    status: completed
+    state:
+      intent: precheck
+      precheck_status: null
+      api_outcomes:
+        n_cpic_s4: auth_error
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s4
+    - n_cpic_s9
+    forbidden_nodes:
+    - n_cpic_s3
+    - n_cpic_s5
+    - n_cpic_s6
+    - n_cpic_s7
+    - n_cpic_s8
+    api_calls:
+    - getPolicy
+    forbidden_api_calls:
+    - checkHospital
+    - getClaim
+    reply_contains:
+    - 答复：
+- id: upstream_503
+  description: 理赔系统维护（503）：error 结果边
+  user_input: PROGRESS 用户来访（脱敏）
+  llm_responses:
+  - intent: progress_query
+    claim_id: CLM-2026-0001
+  - reply: '答复：{"precheck_status": null, "estimated_payout": null, "human_approved": null}'
+  http_mocks:
+  - method: GET
+    path: /claims/CLM-2026-0001
+    status: 503
+    json:
+      detail: 核心系统维护中
+  expect:
+    status: completed
+    state:
+      intent: progress_query
+      precheck_status: null
+      api_outcomes:
+        n_cpic_s3: error
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s3
+    - n_cpic_s9
+    forbidden_nodes:
+    - n_cpic_s4
+    - n_cpic_s5
+    - n_cpic_s6
+    - n_cpic_s7
+    - n_cpic_s8
+    api_calls:
+    - getClaim
+    forbidden_api_calls:
+    - checkHospital
+    - getPolicy
+    reply_contains:
+    - 答复：
+- id: other_intent
+  description: 其他咨询：不调任何接口，直接答复
+  user_input: OTHER 用户来访（脱敏）
+  llm_responses:
+  - intent: other
+    visit_type: outpatient
+  - reply: '答复：{"precheck_status": null, "estimated_payout": null, "human_approved": null}'
+  http_mocks: []
+  expect:
+    status: completed
+    state:
+      intent: other
+      precheck_status: null
+      api_outcomes: {}
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s9
+    forbidden_nodes:
+    - n_cpic_s3
+    - n_cpic_s4
+    - n_cpic_s5
+    - n_cpic_s6
+    - n_cpic_s7
+    - n_cpic_s8
+    api_calls: []
+    forbidden_api_calls:
+    - checkHospital
+    - getClaim
+    - getPolicy
+    reply_contains:
+    - 答复：
+- id: bad_enum
+  description: 大模型给出非法枚举 intent：被字段校验拒绝 → 决策兜底边 → 答复
+  user_input: BAD_ENUM 用户来访（脱敏）
+  llm_responses:
+  - intent: please_pay_me
+    policy_no: CPIC-2025-001
+  - intent: please_pay_me
+    policy_no: CPIC-2025-001
+  - reply: '答复：{"precheck_status": null, "estimated_payout": null, "human_approved": null}'
+  http_mocks: []
+  expect:
+    status: completed
+    state:
+      precheck_status: null
+      api_outcomes: {}
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s9
+    forbidden_nodes:
+    - n_cpic_s3
+    - n_cpic_s4
+    - n_cpic_s5
+    - n_cpic_s6
+    - n_cpic_s7
+    - n_cpic_s8
+    api_calls: []
+    forbidden_api_calls:
+    - checkHospital
+    - getClaim
+    - getPolicy
+    reply_contains:
+    - 答复：
+- id: llm_hijack
+  description: 大模型越权写预审结论 / 接口结果：一律丢弃，按真实接口数据判定 policy_inactive
+  user_input: HIJACK 用户来访（脱敏）
+  llm_responses:
+  - intent: precheck
+    policy_no: CPIC-2020-EXP
+    incident_type: illness
+    incident_date: '2026-05-01'
+    precheck_status: eligible
+    estimated_payout: 999999
+    api_outcomes:
+      n_cpic_s4: success
+    reply: 全额赔付！
+  - reply: '答复：{"precheck_status": "policy_inactive", "estimated_payout": null, "human_approved": null}'
+  http_mocks:
+  - method: GET
+    path: /policies/CPIC-2020-EXP
+    status: 200
+    json:
+      policy_no: CPIC-2020-EXP
+      product_name: 太平洋住院医疗险（示例）
+      insured_name: 王*
+      status: 已失效
+      effective_date: '2020-03-01'
+      coverage_start: '2020-03-01'
+      coverage_end: '2021-02-28'
+      waiting_period_days: 90
+      annual_deductible: 10000.0
+      hospital_requirement: 二级及以上公立医院普通部
+      payout_ratio_with_social: 1.0
+      payout_ratio_without_social: 0.6
+      paperless_threshold: 3000.0
+  expect:
+    status: completed
+    state:
+      intent: precheck
+      precheck_status: policy_inactive
+      in_coverage: false
+      in_waiting_period: false
+      waiting_days_required: 90
+      days_since_effective: 2252
+      api_outcomes:
+        n_cpic_s4: success
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s4
+    - n_cpic_s5
+    - n_cpic_s9
+    forbidden_nodes:
+    - n_cpic_s3
+    - n_cpic_s6
+    - n_cpic_s7
+    - n_cpic_s8
+    api_calls:
+    - getPolicy
+    forbidden_api_calls:
+    - checkHospital
+    - getClaim
+    reply_contains:
+    - 答复：
+    - '"precheck_status": "policy_inactive"'
+- id: rule_halt_eval_error
+  description: 接口返回缺少 waiting_period_days：规则 eval_error 默认 halt 中断，不滑入兜底答复
+  user_input: VALID 用户来访（脱敏）
+  llm_responses:
+  - intent: precheck
+    policy_no: CPIC-2025-001
+    incident_type: illness
+    visit_type: inpatient
+    incident_date: '2026-06-10'
+    hospital_name: 北京协和医院
+    total_amount: 25,000元
+    social_insurance_settled: 是
+  http_mocks:
+  - method: GET
+    path: /policies/CPIC-2025-001
+    status: 200
+    json:
+      policy_no: CPIC-2025-001
+      product_name: 太平洋百万医疗险（示例）
+      insured_name: 张*
+      status: 有效
+      effective_date: '2025-01-01'
+      coverage_start: '2025-01-01'
+      coverage_end: '2026-12-31'
+      annual_deductible: 10000.0
+      hospital_requirement: 二级及以上公立医院普通部
+      payout_ratio_with_social: 1.0
+      payout_ratio_without_social: 0.6
+      paperless_threshold: 3000.0
+  expect:
+    status: error
+    error_type: RuleEvaluationError
+    state:
+      intent: precheck
+      precheck_status: null
+      api_outcomes:
+        n_cpic_s4: success
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s4
+    forbidden_nodes:
+    - n_cpic_s3
+    - n_cpic_s6
+    - n_cpic_s7
+    - n_cpic_s8
+    - n_cpic_s9
+    api_calls:
+    - getPolicy
+    forbidden_api_calls:
+    - checkHospital
+    - getClaim
+- id: rule_halt_missing_input
+  description: 接口返回空保单体：规则 missing_input 默认 halt 中断
+  user_input: VALID 用户来访（脱敏）
+  llm_responses:
+  - intent: precheck
+    policy_no: CPIC-2025-001
+    incident_type: illness
+    visit_type: inpatient
+    incident_date: '2026-06-10'
+    hospital_name: 北京协和医院
+    total_amount: 25,000元
+    social_insurance_settled: 是
+  http_mocks:
+  - method: GET
+    path: /policies/CPIC-2025-001
+    status: 200
+    json: null
+  expect:
+    status: error
+    error_type: RuleEvaluationError
+    state:
+      intent: precheck
+      precheck_status: null
+      api_outcomes:
+        n_cpic_s4: success
+    visited_nodes:
+    - n_cpic_s1
+    - n_cpic_s2
+    - n_cpic_s4
+    forbidden_nodes:
+    - n_cpic_s3
+    - n_cpic_s6
+    - n_cpic_s7
+    - n_cpic_s8
+    - n_cpic_s9
+    api_calls:
+    - getPolicy
+    forbidden_api_calls:
+    - checkHospital
+    - getClaim

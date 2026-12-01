@@ -14,6 +14,8 @@
     │   ├── runtime_lib/       # vendor 进来的公共节点库（零私有依赖）
     │   └── custom/            # 受保护扩展区（重新生成时不覆盖）
     ├── tests/test_generated_smoke.py
+    ├── tests/test_scenarios.py   # scenarios.yaml v1 参数化执行器（scenarios.yaml 本身非受管，重编译保留）
+    ├── tests/_import_guard.py    # import 白名单门禁（与平台 CI 同一份规则）
     ├── spec.yaml
     ├── README.md
     └── .managed_manifest.json # 受管文件 SHA-256
@@ -58,6 +60,8 @@ BUILDS_DIR = ".builds"          # 不可变构建目录：<output_root>/.builds/
 KEEP_BUILDS = 3                 # 至少保留最近 N 个构建（正在加载旧构建的读者不受影响）
 BUILD_GC_GRACE_S = 120.0        # 构建目录被替换后至少保留这么久才回收
 RUNTIME_LIB_SRC = Path(__file__).parent / "runtime_lib"
+IMPORT_GUARD_SRC = Path(__file__).parent / "import_guard.py"
+SCENARIOS_FILE = "tests/scenarios.yaml"   # 非受管数据文件：不进 SPEC_HASH / 受管清单，重编译时保留
 PROTECTED_PREFIX = "agent/custom/"
 HEADER = "# 由 agentgenerator {version} 根据 spec.yaml 生成（Spec 内容哈希 {short}）。请勿手改：定制逻辑放在 agent/custom/。\n"
 
@@ -265,6 +269,11 @@ class AgentDeps:
     secret_origins: Mapping[str, Collection[str]] | None = None
     """secret_ref -> 允许携带该凭证的目标 origin（scheme://host:port）。为空时 = 该能力自身的地址
     （DEFAULT_ENDPOINTS / endpoints）。多个服务共用主机时请显式配置，防止 A 服务的凭证被配到 B 服务上发出去。"""
+    business_now: Any = None
+    """只读业务时钟：datetime / date / ISO 字符串，或返回它们的无参可调用。表达式 today() 读它；为空时回退系统当前日期
+    （固定后可让 scenarios.yaml 回放与断点重放保持确定性）。"""
+    business_tz: str | None = None
+    """业务时区（IANA 名，如 "Asia/Shanghai"）；带时区的 business_now / 系统时间按该时区取日期。"""
 
     def get_http_client(self) -> httpx.Client:
         if self.http_client is None:
@@ -405,17 +414,22 @@ def _render_node(spec: AgentSpec, node: SpecNode) -> str:
     if et is ExecutionType.rule:
         rule = node.rule
         assert rule is not None
-        assignments = [(a.field, a.expr) for a in rule.assignments]
+        rows = []
+        for a in rule.assignments:
+            opts = {k: v for k, v in (("nullable", a.nullable), ("on_error", rule.effective_on_error(a)))
+                    if v != {"nullable": False, "on_error": "halt"}[k]}
+            rows.append(f"    ({a.field!r}, {a.expr!r}" + (f", {opts!r}" if opts else "") + "),")
         extra = f"规则说明     : {rule.description}" if rule.description else ""
-        body = "\n".join(f"    ({f!r}, {e!r})," for f, e in assignments)
+        body = "\n".join(rows)
         return f'''{_node_doc(node, "规则节点（安全表达式，毫秒级确定性判断，不调大模型）", extra)}
 from ..deps import AgentDeps
 from ..runtime_lib.nodes import make_rule_node
 
 NODE_ID = {node.id!r}
 
-# (写入字段, 安全表达式)：按顺序求值，后一条可引用前一条结果
-ASSIGNMENTS: list[tuple[str, str]] = [
+# (写入字段, 安全表达式[, {{nullable, on_error}}])：按顺序求值，后一条可引用前一条结果。
+# 四态语义 ok / null_allowed / missing_input / eval_error；缺省 on_error="halt"（Fail-Closed：中断运行，不滑入兜底边）
+ASSIGNMENTS: list[tuple] = [
 {body}
 ]
 
@@ -607,7 +621,6 @@ def _render_graph(spec: AgentSpec) -> str:
 def _render_smoke_test(spec: AgentSpec) -> str:
     node_ids = [n.id for n in spec.graph.nodes]
     return f'''"""自动生成的最小回归测试骨架（可在独立工程中直接运行：pytest tests/）。"""
-import ast
 import pathlib
 import sys
 
@@ -631,17 +644,12 @@ def test_build_and_compile_graph():
     assert ENTRY_NODE in nodes
 
 
-def test_agent_package_has_no_private_imports():
-    for path in (ROOT / "agent").rglob("*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                names = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                names = [node.module or ""] if node.level == 0 else []
-            else:
-                continue
-            assert not any(n.split(".")[0] == "agentgenerator" for n in names), path
+def test_agent_package_passes_import_whitelist():
+    """与平台 CI 门禁同一套规则（tests/_import_guard.py）：标准库 + 核心白名单 + 相对导入，零私有 / 动态导入。"""
+    from ._import_guard import check_package, format_violations
+
+    violations = check_package(ROOT)
+    assert not violations, format_violations(violations)
 '''
 
 
@@ -659,11 +667,94 @@ def _render_readme(spec: AgentSpec, spec_hash: str) -> str:
 - `agent/` 可直接拷走嵌入任何 LangGraph 工程，只依赖 `langgraph`、`httpx`（Agent 节点另需注入一个 LangChain ChatModel）。
 - 定制逻辑请放在 `agent/custom/`（重新生成不会覆盖）；其余文件受哈希保护，手改后重新生成会被拒绝。
 - 凭证引用：{refs}（通过 `AgentDeps.secrets` 注入，切换环境地址用 `AgentDeps.endpoints`）。
+- 场景回归：把 `scenarios.yaml`（v1）放到 `tests/` 下，`pytest tests/test_scenarios.py` 即按场景回放（`httpx.MockTransport`
+  + 脚本化 LLM + 可选固定业务时钟 `business_now`）；`tests/scenarios.yaml` 不受哈希保护、不进 `SPEC_HASH`，重新生成时保留。
 
 | Spec 节点 | 类型 | 名称 | 上游 step_key |
 | --- | --- | --- | --- |
 {rows}
 """
+
+
+SCENARIO_RUNNER = '''"""scenarios.yaml v1 参数化回归执行器（固定模板；只依赖 pytest / httpx / pyyaml / langgraph 与本地 agent 包）。"""
+import json
+import pathlib
+import sys
+
+import httpx
+import pytest
+import yaml
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.types import Command
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from agent import SECRET_REFS, AgentDeps, build_graph  # noqa: E402
+
+FILE = pathlib.Path(__file__).with_name("scenarios.yaml")
+DOC = (yaml.safe_load(FILE.read_text(encoding="utf-8")) if FILE.exists() else None) or {}
+CASES = DOC.get("scenarios") or []
+
+
+class ScriptedLLM:  # 按顺序回放 llm_responses（字符串原样返回，对象序列化为 JSON）
+    def __init__(self, replies):
+        self.replies = list(replies)
+
+    def invoke(self, messages):
+        assert self.replies, "llm_responses 不足"
+        reply = self.replies.pop(0)
+        text = reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False)
+        return type("Msg", (), {"content": text})()
+
+
+def _transport(mocks, unmatched):
+    def handler(request):
+        for m in mocks:
+            query = {k: str(v) for k, v in (m.get("query") or {}).items()}
+            if (m.get("method", "GET").upper(), m["path"]) == (request.method, request.url.path) \\
+                    and all(request.url.params.get(k) == v for k, v in query.items()):
+                return httpx.Response(m.get("status", 200), json=m.get("json"))
+        unmatched.append(f"{request.method} {request.url.path}")
+        return httpx.Response(501, json={"detail": "no http_mock matched"})
+    return httpx.MockTransport(handler)
+
+
+@pytest.mark.parametrize("case", CASES, ids=[str(c.get("id")) for c in CASES])
+def test_scenario(case):
+    events, unmatched, expect = [], [], case.get("expect") or {}
+    clock = {k: case.get(k, DOC.get(k)) for k in ("business_now", "business_tz")}
+    deps = AgentDeps(llm=ScriptedLLM(case.get("llm_responses") or []), checkpointer=MemorySaver(), tracer=events.append,
+                     http_client=httpx.Client(transport=_transport(case.get("http_mocks") or [], unmatched)),
+                     secrets={ref: "scenario-token" for ref in SECRET_REFS}, **clock)
+    app = build_graph(deps).compile(checkpointer=deps.checkpointer)
+    cfg, status, error, detail, request = {"configurable": {"thread_id": str(case["id"])}}, "completed", None, "", None
+    try:
+        out = app.invoke({**(case.get("inputs") or {}), "user_input": case.get("user_input", "")}, cfg)
+        if "__interrupt__" in out:
+            request = out["__interrupt__"][0].value
+            if "resume" in case:  # 默认自动填入中断返回的 payload_hash；显式给出时原样使用（篡改测试）
+                out = app.invoke(Command(resume={"payload_hash": request["payload_hash"], **case["resume"]}), cfg)
+        status = "interrupted" if "__interrupt__" in out else "completed"
+    except Exception as exc:  # noqa: BLE001 - 期望的运行错误（如 RuleEvaluationError）在 expect 中断言
+        status, error, detail = "error", type(exc).__name__, str(exc)
+    state = app.get_state(cfg).values
+    visited = [e["node"] for e in events if e["event"] == "node_exit"]
+    entered = {e["node"] for e in events if e["event"] == "node_enter"}
+    calls = [e["operation_id"] for e in events if e["event"] == "api_call"]
+    assert not unmatched, f"未声明 http_mocks 的请求: {unmatched}"
+    assert status == expect.get("status", "completed"), (status, error, detail)
+    assert error == expect.get("error_type", error)
+    assert request is None or expect.get("interrupt_node", request["node_id"]) == request["node_id"]
+    for key, value in (expect.get("state") or {}).items():
+        assert state.get(key) == value, (key, state.get(key))
+    assert visited == expect.get("visited_nodes", visited)
+    assert not entered & set(expect.get("forbidden_nodes") or []), entered
+    assert calls == expect.get("api_calls", calls)
+    assert not set(calls) & set(expect.get("forbidden_api_calls") or []), calls
+    for text in expect.get("reply_contains") or []:
+        assert text in (state.get("reply") or ""), (text, state.get("reply"))
+'''
 
 
 CUSTOM_INIT = '''"""受保护的开发者扩展区：重新生成时不会覆盖本目录下的任何文件。
@@ -698,6 +789,10 @@ def render_package(spec: AgentSpec, *, allow_write_methods: bool = False) -> dic
             "# vendored from agentgenerator runtime_lib（零私有依赖，请勿手改）\n" + src.read_text(encoding="utf-8"))
     files["tests/__init__.py"] = ""
     files["tests/test_generated_smoke.py"] = header + _render_smoke_test(spec)
+    files["tests/test_scenarios.py"] = header + SCENARIO_RUNNER
+    files["tests/_import_guard.py"] = (
+        "# vendored from agentgenerator compiler/import_guard.py（零私有依赖，请勿手改）\n"
+        + IMPORT_GUARD_SRC.read_text(encoding="utf-8"))
     files["spec.yaml"] = f"# 生成这份代码的 Spec 快照（revision {spec.revision}）\n" + spec.to_yaml()
     files["README.md"] = _render_readme(spec, spec_hash)
     for path, content in files.items():

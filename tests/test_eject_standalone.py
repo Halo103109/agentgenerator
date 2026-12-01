@@ -148,3 +148,24 @@ def test_eject_fails_loudly_if_agent_imported_private_module(compiled_cpic, tmp_
     proc = subprocess.run([sys.executable, "-I", "-c", DRIVER], cwd=root, env=_env(root, live_cpic_server),
                           capture_output=True, text=True, timeout=120)
     assert proc.returncode != 0 and "must not import agentgenerator" in proc.stderr
+
+
+def test_ejected_cpic_scenarios_replay_with_zero_private_dependencies(compiled_cpic, tmp_path):
+    """M2 收尾：生成包 + CPIC scenarios.yaml 拷进空白目录，在 python -I + 私有导入拦截器下直接跑场景执行器。"""
+    from agentgenerator.samples import CPIC_SCENARIOS_FILE
+
+    root = _eject(compiled_cpic, tmp_path)
+    shutil.copy2(CPIC_SCENARIOS_FILE, root / "tests" / "scenarios.yaml")
+    runner = BLOCKER + textwrap.dedent("""
+        import pytest
+        code = pytest.main(["-q", "-p", "no:cacheprovider", "tests/test_scenarios.py", "tests/test_generated_smoke.py"])
+        leaked = [m for m in sys.modules if m == "agentgenerator" or m.startswith("agentgenerator.")]
+        print("LEAKED", leaked)
+        raise SystemExit(code or (3 if leaked else 0))
+    """)
+    proc = subprocess.run([sys.executable, "-I", "-c", runner], cwd=root, env=_env(root, "http://unused"),
+                          capture_output=True, text=True, timeout=180)
+    assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-3000:]
+    import yaml
+    total = len(yaml.safe_load(CPIC_SCENARIOS_FILE.read_text(encoding="utf-8"))["scenarios"]) + 2
+    assert f"{total} passed" in proc.stdout and "LEAKED []" in proc.stdout

@@ -80,7 +80,7 @@ def test_prefill_never_silently_overrides_user_confirmed(cpic_ir, cpic_openapi, 
         spec=ir_to_spec(cpic_ir), ir=cpic_ir, docs={"cpic_core": cpic_openapi}, history=history)), cpic_ir)
     spec = apply_patch(spec, parse_ops([{"op": "update_edge", "edge_id": "e_cpic_s7__cpic_s8",
                                           "condition": "estimated_payout > 100"}])).spec
-    meta = {"edges.e_cpic_s7__cpic_s8.condition": FieldMeta(provenance="user", status="user_confirmed")}
+    meta = {"edges.e_cpic_s7__cpic_s8.condition": FieldMeta(provenance="user", status="confirmed")}
     proposals = generate_prefill(PrefillContext(spec=spec, ir=cpic_ir, docs={"cpic_core": cpic_openapi},
                                                 history=history, field_meta=meta))
     (p,) = proposals

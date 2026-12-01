@@ -17,12 +17,9 @@ export const OUTCOME_LABEL: Record<string, string> = {
 
 export const CONF_LABEL: Record<Confidence, string> = { high: '高把握', medium: '中把握', low: '低把握' }
 
-export const STATUS_LABEL: Record<string, string> = {
-  imported: '上游导入',
-  auto_draft: '自动草稿',
-  ai_prefilled: 'AI 预填',
-  user_confirmed: '人工确认',
-  chat_applied: '对话修改',
+export const STATUS_LABEL: Record<FieldMeta['status'], string> = {
+  unconfirmed: '未确认',
+  confirmed: '已确认',
 }
 
 export function edgeLabel(e: CanvasEdge): string {
@@ -40,17 +37,13 @@ export function short(text: string | null | undefined, n = 40): string {
   return text.length > n ? text.slice(0, n - 1) + '…' : text
 }
 
-export function pct(rate: number): string {
-  return `${(rate * 100).toFixed(rate > 0 && rate < 0.1 ? 1 : 0)}%`
-}
-
-/** 字段出处徽章：返回 { text, tone }，tone 用于配色 */
+/** 字段确认状态徽章：返回 { text, tone }，tone 用于配色 */
 export function metaBadge(m: FieldMeta | undefined): { text: string; tone: 'ok' | 'ai' | 'warn' | 'muted' } | null {
   if (!m) return null
-  if (m.status === 'user_confirmed') return { text: '人工确认', tone: 'ok' }
-  if (m.status === 'auto_draft') return { text: '自动草稿', tone: 'warn' }
-  if (m.status === 'ai_prefilled') return { text: `AI·${CONF_LABEL[m.confidence ?? 'low']}`, tone: m.confidence === 'low' ? 'warn' : 'ai' }
-  return { text: STATUS_LABEL[m.status] ?? m.status, tone: 'muted' }
+  if (m.status === 'confirmed') return { text: '已确认', tone: 'ok' }
+  if (m.provenance === 'auto_default') return { text: '未确认·草稿', tone: 'warn' }
+  if (m.provenance === 'upstream') return { text: '未确认', tone: m.confidence === 'low' ? 'warn' : 'muted' }
+  return { text: `未确认·AI`, tone: m.confidence === 'low' ? 'warn' : 'ai' }
 }
 
 // ---------------------------------------------------------------------------

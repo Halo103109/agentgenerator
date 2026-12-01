@@ -51,7 +51,7 @@ from agentgenerator.runtime import (
 )
 from agentgenerator.spec_store import InvalidBotNameError, SpecStore
 
-from conftest import CPIC_WORKFLOW, SAMPLE2, TEST_CPIC_TOKEN, make_mock_llm, scripted_llm_handler
+from conftest import CPIC_OPENAPI_URL, CPIC_WORKFLOW, SAMPLE2, TEST_CPIC_TOKEN, make_mock_llm, scripted_llm_handler
 
 BOT = "cpic_claim_assistant"
 
@@ -88,10 +88,19 @@ def platform(tmp_path, mock_cpic_client, cpic_openapi):
         yield client
 
 
-def _import_cpic(platform) -> str:
-    resp = platform.post("/api/workflows/import", json=json.loads(CPIC_WORKFLOW.read_text(encoding="utf-8")))
-    assert resp.status_code == 200
-    return resp.json()["workflow_id"]
+def _create_ready_cpic_session(platform) -> tuple[str, int]:
+    created = platform.post("/api/sessions", json={"sample": "cpic", "openapi_url": CPIC_OPENAPI_URL})
+    assert created.status_code == 200, created.text
+    view = created.json()
+    sid = view["session"]["session_id"]
+    pre = platform.post(f"/api/sessions/{sid}/prefill", json={
+        "openapi_url": CPIC_OPENAPI_URL, "apply_high_confidence": True, "base_revision": view["session"]["revision"]})
+    assert pre.status_code == 200, pre.text
+    rev = pre.json()["session"]["session"]["revision"]
+    reviewed = platform.post(f"/api/sessions/{sid}/patches", json={
+        "base_revision": rev, "ops": [{"op": "update_node_config", "node_id": "n_cpic_s8", "reviewed": True}]})
+    assert reviewed.status_code == 200, reviewed.text
+    return sid, reviewed.json()["revision"]
 
 
 # =============================================================================
@@ -324,19 +333,21 @@ def test_openapi_loading_refuses_local_files_and_foreign_hosts(tmp_path):
     assert rec.requests == []  # 在发请求前就拦截
 
 
-def test_api_rejects_unsafe_openapi_url_and_capability_host(platform, cpic_assembly, cpic_spec):
-    wf = _import_cpic(platform)
+def test_api_rejects_unsafe_openapi_url_and_capability_host(platform):
+    sid, rev = _create_ready_cpic_session(platform)
     for url in ("/etc/passwd", "file:///etc/passwd", "http://169.254.169.254/latest/meta-data"):
-        assembly = copy.deepcopy(cpic_assembly)
-        assembly["capabilities"].append({"id": "leak", "openapi_url": url})
-        resp = platform.post("/api/bots/compile", json={"workflow_id": wf, "assembly": assembly})
+        resp = platform.post(f"/api/sessions/{sid}/prefill", json={"openapi_url": url})
         assert resp.status_code == 422 and "不被允许" in resp.json()["detail"], url
 
-    data = cpic_spec.to_dict()
-    data["capabilities"][0]["base_url"] = "https://evil.example"
-    resp = platform.post("/api/bots/compile", json={"spec": data})
+    view = platform.get(f"/api/sessions/{sid}").json()
+    cap = next(c for c in view["spec"]["capabilities"] if c["id"] == "cpic_core")
+    cap["base_url"] = "https://evil.example"
+    patched = platform.post(f"/api/sessions/{sid}/patches", json={
+        "base_revision": rev, "ops": [{"op": "upsert_capability", "capability": cap}]})
+    assert patched.status_code == 200, patched.text
+    resp = platform.post(f"/api/sessions/{sid}/compile", json={})
     assert resp.status_code == 422
-    assert "capability_host_not_allowed" in {d["code"] for d in resp.json()["detail"]["diagnostics"]}
+    assert "capability_host_not_allowed" in {g["code"] for g in resp.json()["detail"]["gaps"]}
     assert platform.get(f"/api/bots/{BOT}/versions").json() == []
 
 
@@ -428,43 +439,33 @@ def test_import_errors_block_publishing(platform, tmp_path):
     with pytest.raises(SpecValidationError):
         compile_spec(spec, tmp_path / "gen")
 
-    wf = platform.post("/api/workflows/import", json=DANGLING_WF).json()["workflow_id"]
-    resp = platform.post("/api/bots/compile", json={"workflow_id": wf, "assembly": DANGLING_ASSEMBLY})
+    sess = platform.post("/api/sessions", json={"workflow": DANGLING_WF}).json()
+    sid = sess["session"]["session_id"]
+    resp = platform.post(f"/api/sessions/{sid}/compile", json={})
     assert resp.status_code == 422
-    assert "edge_dangling" in {d["code"] for d in resp.json()["detail"]["diagnostics"]}
+    assert any(g["code"] == "source_import_error" and "edge_dangling" in g["message"]
+               for g in resp.json()["detail"]["gaps"])
 
 
-def test_build_then_compile_bare_spec_cannot_bypass_import_errors(platform):
-    wf = platform.post("/api/workflows/import", json=DANGLING_WF).json()["workflow_id"]
-    built = platform.post("/api/specs/build", json={"workflow_id": wf, "assembly": DANGLING_ASSEMBLY}).json()
-    bare = built["spec"]
-    assert bare["source_snapshot"]["import_errors"]
+def test_m1_bare_endpoints_removed_and_dangling_session_stays_blocked(platform):
+    # M1 历史裸接口已移除，外部无法提交被删改过的裸 Spec
+    assert platform.post("/api/workflows/import", json=DANGLING_WF).status_code == 404
+    assert platform.post("/api/specs/build", json={"workflow_id": "dangling"}).status_code == 404
+    assert platform.post("/api/bots/compile", json={"workflow_id": "dangling"}).status_code == 404
 
-    # 旁路 1：原样提交 build 返回的裸 spec
-    resp = platform.post("/api/bots/compile", json={"spec": bare})
-    assert resp.status_code == 422
-    assert {"source_import_error", "edge_dangling"} <= {d["code"] for d in resp.json()["detail"]["diagnostics"]}
+    # 含悬空边的工作流建会话 → 编译被 source_import_error 阻断
+    bad_sid = platform.post("/api/sessions", json={"workflow": DANGLING_WF}).json()["session"]["session_id"]
+    assert platform.post(f"/api/sessions/{bad_sid}/compile", json={}).status_code == 422
 
-    # 旁路 2：删掉 import_errors 再提交 —— 服务端按 workflow_id / source_hash 回查已导入的 IR，照样阻断
-    stripped = copy.deepcopy(bare)
-    stripped["source_snapshot"].pop("import_errors")
-    resp = platform.post("/api/bots/compile", json={"spec": stripped})
-    assert resp.status_code == 422 and "edge_dangling" in {d["code"] for d in resp.json()["detail"]["diagnostics"]}
-    only_hash = copy.deepcopy(stripped)
-    only_hash["source_snapshot"].pop("workflow_id")
-    resp = platform.post("/api/bots/compile", json={"spec": only_hash})
-    assert resp.status_code == 422 and "edge_dangling" in {d["code"] for d in resp.json()["detail"]["diagnostics"]}
-    assert platform.get("/api/bots/dangling_bot/versions").json() == []
-
-    # 上游修好后重新导入 → 重新 build 的 spec 可以正常发布
+    # 上游修好后同 workflow_id 重新建会话 → 新会话可以正常编译，旧含错会话仍保持阻断
     fixed = copy.deepcopy(DANGLING_WF)
     fixed["edges"] = fixed["edges"][:1]
-    wf = platform.post("/api/workflows/import", json=fixed).json()["workflow_id"]
-    clean = platform.post("/api/specs/build", json={"workflow_id": wf, "assembly": DANGLING_ASSEMBLY}).json()["spec"]
-    assert clean["source_snapshot"].get("import_errors", []) == []
-    assert platform.post("/api/bots/compile", json={"spec": clean}).status_code == 200
-    # 同 workflow_id 覆盖导入之后，删掉 import_errors 的旧 spec 仍按源哈希被拦下
-    assert platform.post("/api/bots/compile", json={"spec": stripped}).status_code == 422
+    ok_sess = platform.post("/api/sessions", json={"workflow": fixed}).json()
+    ok_sid, ok_rev = ok_sess["session"]["session_id"], ok_sess["session"]["revision"]
+    assert platform.post(f"/api/sessions/{ok_sid}/patches", json={
+        "base_revision": ok_rev, "ops": [{"op": "update_bot_profile", "name": "dangling_bot"}]}).status_code == 200
+    assert platform.post(f"/api/sessions/{ok_sid}/compile", json={}).status_code == 200
+    assert platform.post(f"/api/sessions/{bad_sid}/compile", json={}).status_code == 422
 
 
 def test_unknown_entry_is_an_error(cpic_assembly, cpic_openapi):
@@ -498,15 +499,15 @@ def test_no_node_may_write_system_fields(cpic_spec):
     assert {"rule_write_forbidden", "api_result_field_forbidden", "human_decision_field_forbidden"} <= found
 
 
-def test_run_inputs_are_whitelisted(cpic_runtime, platform, cpic_assembly):
+def test_run_inputs_are_whitelisted(cpic_runtime, platform):
     for bad in ({"api_outcomes": {"n_cpic_s4": "success"}}, {"errors": []}, {"user_input": "x"}, {"bogus": 1}):
         with pytest.raises(InvalidRunInputError):
             cpic_runtime.run(BOT, "OTHER", inputs=bad)
     ok = cpic_runtime.run(BOT, "OTHER", inputs={"policy_no": "CPIC-2025-001"})
     assert ok.status == "completed"
 
-    wf = _import_cpic(platform)
-    assert platform.post("/api/bots/compile", json={"workflow_id": wf, "assembly": cpic_assembly}).status_code == 200
+    sid, _ = _create_ready_cpic_session(platform)
+    assert platform.post(f"/api/sessions/{sid}/compile", json={}).status_code == 200
     resp = platform.post(f"/api/bots/{BOT}/runs", json={"user_input": "OTHER", "inputs": {"api_outcomes": {}}})
     assert resp.status_code == 422 and resp.json()["detail"]["forbidden_fields"] == ["api_outcomes"]
 
@@ -598,11 +599,13 @@ def test_cpic_fixture_conditions_are_null_safe(cpic_spec):
             assert evaluate(e.condition, {}) is False, e.condition
 
 
-def test_api_reports_route_failure_as_structured_500(platform, cpic_assembly):
-    wf = _import_cpic(platform)
-    assembly = copy.deepcopy(cpic_assembly)
-    assembly["edges"]["cpic_s7->cpic_s8"] = {"condition": "estimated_payout / 0 > 0"}
-    assert platform.post("/api/bots/compile", json={"workflow_id": wf, "assembly": assembly}).status_code == 200
+def test_api_reports_route_failure_as_structured_500(platform):
+    sid, rev = _create_ready_cpic_session(platform)
+    assert platform.post(f"/api/sessions/{sid}/patches", json={
+        "base_revision": rev,
+        "ops": [{"op": "update_edge", "edge_id": "e_cpic_s7__cpic_s8", "condition": "estimated_payout / 0 > 0"}],
+    }).status_code == 200
+    assert platform.post(f"/api/sessions/{sid}/compile", json={}).status_code == 200
     resp = platform.post(f"/api/bots/{BOT}/runs", json={"user_input": "VALID"})
     assert resp.status_code == 500
     assert resp.json()["detail"]["error"] == "route_evaluation_failed"
@@ -696,13 +699,15 @@ def test_resume_is_pinned_to_session_spec_hash(cpic_runtime, compiled_cpic, cpic
         cpic_runtime.resume(BOT, "never-started", {"approved": True, "payload_hash": "x"})
 
 
-def test_api_resume_version_mismatch_is_409(platform, cpic_assembly):
-    wf = _import_cpic(platform)
-    assert platform.post("/api/bots/compile", json={"workflow_id": wf, "assembly": cpic_assembly}).status_code == 200
+def test_api_resume_version_mismatch_is_409(platform):
+    sid, rev = _create_ready_cpic_session(platform)
+    assert platform.post(f"/api/sessions/{sid}/compile", json={}).status_code == 200
     run = platform.post(f"/api/bots/{BOT}/runs", json={"user_input": "VALID", "thread_id": "pin-api"}).json()
-    changed = copy.deepcopy(cpic_assembly)
-    changed["nodes"]["cpic_s4"]["api"]["timeout_s"] = 4.0
-    assert platform.post("/api/bots/compile", json={"workflow_id": wf, "assembly": changed}).json()["revision"] == 2
+    assert platform.post(f"/api/sessions/{sid}/patches", json={
+        "base_revision": rev,
+        "ops": [{"op": "update_node_config", "node_id": "n_cpic_s4", "api": {"timeout_s": 4.0}}],
+    }).status_code == 200
+    assert platform.post(f"/api/sessions/{sid}/compile", json={}).json()["revision"] == 2
     value = {"approved": True, "payload_hash": run["interrupts"][0]["payload_hash"]}
     resp = platform.post(f"/api/bots/{BOT}/runs/pin-api/resume", json={"value": value})
     assert resp.status_code == 409 and resp.json()["detail"]["bound_spec_hash"] == run["spec_hash"]
@@ -730,20 +735,33 @@ def test_info_logs_carry_metadata_only(cpic_runtime, caplog):
 # =============================================================================
 # 7. 原子发布与消除孤儿版本
 # =============================================================================
-def test_failed_compiles_leave_no_orphan_versions(platform, cpic_assembly, tmp_path):
-    wf = _import_cpic(platform)
-    req = {"workflow_id": wf, "assembly": cpic_assembly}
-    assert platform.post("/api/bots/compile", json=req).json()["revision"] == 1
+def test_failed_compiles_leave_no_orphan_versions(platform, tmp_path):
+    sid, rev = _create_ready_cpic_session(platform)
+    assert platform.post(f"/api/sessions/{sid}/compile", json={}).json()["revision"] == 1
     graph_py = tmp_path / "generated" / BOT / "agent/graph.py"
     graph_py.write_text(graph_py.read_text(encoding="utf-8") + "\n# 手改\n", encoding="utf-8")
-    changed = copy.deepcopy(cpic_assembly)
-    changed["nodes"]["cpic_s4"]["api"]["timeout_s"] = 7.0
-    assert platform.post("/api/bots/compile", json={**req, "assembly": changed}).status_code == 409
-    broken = copy.deepcopy(changed)
-    broken["entry"] = "nope"
-    assert platform.post("/api/bots/compile", json={**req, "assembly": broken}).status_code == 422
+    p1 = platform.post(f"/api/sessions/{sid}/patches", json={
+        "base_revision": rev,
+        "ops": [{"op": "update_node_config", "node_id": "n_cpic_s4", "api": {"timeout_s": 7.0}}],
+    })
+    assert p1.status_code == 200
+    rev = p1.json()["revision"]
+    assert platform.post(f"/api/sessions/{sid}/compile", json={}).status_code == 409
+    p2 = platform.post(f"/api/sessions/{sid}/patches", json={
+        "base_revision": rev,
+        "ops": [{"op": "update_node_config", "node_id": "n_cpic_s8", "human": {"show_fields": []}}],
+    })
+    assert p2.status_code == 200
+    rev = p2.json()["revision"]
+    assert platform.post(f"/api/sessions/{sid}/compile", json={}).status_code == 422
     assert [v["revision"] for v in platform.get(f"/api/bots/{BOT}/versions").json()] == [1]
-    forced = platform.post("/api/bots/compile", json={**req, "assembly": changed, "force": True}).json()
+    p3 = platform.post(f"/api/sessions/{sid}/patches", json={
+        "base_revision": rev,
+        "ops": [{"op": "update_node_config", "node_id": "n_cpic_s8",
+                 "human": {"show_fields": ["policy_no", "estimated_payout"]}}],
+    })
+    assert p3.status_code == 200
+    forced = platform.post(f"/api/sessions/{sid}/compile", json={"force": True}).json()
     assert forced["revision"] == 2
     assert [v["revision"] for v in platform.get(f"/api/bots/{BOT}/versions").json()] == [1, 2]
     spec_yaml = (tmp_path / "generated" / BOT / "spec.yaml").read_text(encoding="utf-8")
@@ -922,8 +940,8 @@ def test_concurrent_publish_and_load_never_sees_missing_files(tmp_path, cpic_spe
     assert _temp_leftovers(root) == []
 
 
-def test_store_save_failure_rolls_back_publish(platform, cpic_assembly, tmp_path, monkeypatch):
-    wf = _import_cpic(platform)
+def test_store_save_failure_rolls_back_publish(platform, tmp_path, monkeypatch):
+    sid, rev = _create_ready_cpic_session(platform)
     store = platform.app.state.store
     bot_dir = tmp_path / "generated" / BOT
     builds = tmp_path / "generated" / BUILDS_DIR / BOT
@@ -937,20 +955,24 @@ def test_store_save_failure_rolls_back_publish(platform, cpic_assembly, tmp_path
     # 首次发布就失败：指针从未创建，也不留下任何对外可见的产物
     with monkeypatch.context() as m:
         m.setattr(store, "save", boom)
-        resp = platform.post("/api/bots/compile", json={"workflow_id": wf, "assembly": cpic_assembly})
+        resp = platform.post(f"/api/sessions/{sid}/compile", json={})
     assert resp.status_code == 500 and "已回滚" in resp.json()["detail"]["message"]
     assert observed_during_save == [None]
     assert not bot_dir.exists() and not bot_dir.is_symlink() and list(builds.iterdir()) == []
     assert platform.get(f"/api/bots/{BOT}/versions").json() == []
 
-    v1 = platform.post("/api/bots/compile", json={"workflow_id": wf, "assembly": cpic_assembly}).json()
+    v1 = platform.post(f"/api/sessions/{sid}/compile", json={}).json()
     assert v1["revision"] == 1
     v1_build = bot_dir.resolve()
-    changed = copy.deepcopy(cpic_assembly)
-    changed["nodes"]["cpic_s4"]["api"]["timeout_s"] = 6.0
+    p2 = platform.post(f"/api/sessions/{sid}/patches", json={
+        "base_revision": rev,
+        "ops": [{"op": "update_node_config", "node_id": "n_cpic_s4", "api": {"timeout_s": 6.0}}],
+    })
+    assert p2.status_code == 200
+    rev = p2.json()["revision"]
     with monkeypatch.context() as m:
         m.setattr(store, "save", boom)
-        resp = platform.post("/api/bots/compile", json={"workflow_id": wf, "assembly": changed})
+        resp = platform.post(f"/api/sessions/{sid}/compile", json={})
     assert resp.status_code == 500
     # 关键断言：save 失败时指针从未提前切到新构建，读者绝不会读到被回滚删除的目录
     assert observed_during_save[-1] == v1_build
@@ -962,18 +984,21 @@ def test_store_save_failure_rolls_back_publish(platform, cpic_assembly, tmp_path
     assert [v["revision"] for v in platform.get(f"/api/bots/{BOT}/versions").json()] == [1]
     assert platform.post(f"/api/bots/{BOT}/runs", json={"user_input": "OTHER"}).json()["status"] == "completed"
 
-    v2 = platform.post("/api/bots/compile", json={"workflow_id": wf, "assembly": changed}).json()
+    v2 = platform.post(f"/api/sessions/{sid}/compile", json={}).json()
     assert v2["revision"] == 2 and json.loads((bot_dir / MANIFEST_NAME).read_text())["spec_revision"] == 2
 
     # 指针切换失败（版本已先写入）：未发布构建被清理，且版本历史回滚到 v2，绝不留下指向未发布版本的 v3
     import agentgenerator.compiler.codegen as codegen_mod
 
     v2_build = bot_dir.resolve()
-    changed_v3 = copy.deepcopy(changed)
-    changed_v3["nodes"]["cpic_s4"]["api"]["timeout_s"] = 8.0
+    p3 = platform.post(f"/api/sessions/{sid}/patches", json={
+        "base_revision": rev,
+        "ops": [{"op": "update_node_config", "node_id": "n_cpic_s4", "api": {"timeout_s": 8.0}}],
+    })
+    assert p3.status_code == 200
     with monkeypatch.context() as m:
         m.setattr(codegen_mod, "_switch_pointer", lambda *a, **kw: (_ for _ in ()).throw(OSError("模拟指针切换失败")))
-        resp = platform.post("/api/bots/compile", json={"workflow_id": wf, "assembly": changed_v3})
+        resp = platform.post(f"/api/sessions/{sid}/compile", json={})
     assert resp.status_code == 500 and "已回滚" in resp.json()["detail"]["message"]
     assert bot_dir.resolve() == v2_build
     assert [v["revision"] for v in platform.get(f"/api/bots/{BOT}/versions").json()] == [1, 2]
@@ -1006,9 +1031,9 @@ def test_resume_refused_after_custom_extension_changed(cpic_runtime, compiled_cp
     assert cpic_runtime.resume(BOT, "custom-pin", value).state["human_approved"] is True
 
 
-def test_api_resume_after_custom_change_is_409(platform, cpic_assembly, tmp_path):
-    wf = _import_cpic(platform)
-    assert platform.post("/api/bots/compile", json={"workflow_id": wf, "assembly": cpic_assembly}).status_code == 200
+def test_api_resume_after_custom_change_is_409(platform, tmp_path):
+    sid, _ = _create_ready_cpic_session(platform)
+    assert platform.post(f"/api/sessions/{sid}/compile", json={}).status_code == 200
     run = platform.post(f"/api/bots/{BOT}/runs", json={"user_input": "VALID", "thread_id": "custom-api"}).json()
     custom = tmp_path / "generated" / BOT / "agent/custom/__init__.py"
     custom.write_text(custom.read_text(encoding="utf-8") + "\nEXTRA = 1\n", encoding="utf-8")

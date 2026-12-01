@@ -103,7 +103,7 @@ _LOG_KEYS = frozenset({
     "ts", "event", "bot", "thread_id", "run_id", "node", "execution_type", "elapsed_ms", "status_code", "outcome",
     "operation_id", "capability", "method", "path", "from_node", "to", "edge", "edge_kind", "condition", "status",
     "pending_nodes", "attempt", "parsed", "fields", "approved", "rejected_reason", "updated_fields", "input_fields",
-    "assigned_fields", "failed_fields", "user_input_chars", "spec_hash", "has_payload_hash", "error_type", "error",
+    "assigned_fields", "failed_fields", "statuses", "field", "on_error", "user_input_chars", "spec_hash", "has_payload_hash", "error_type", "error",
 })
 _LOG_ERROR_LIMIT = 300
 
@@ -161,12 +161,25 @@ _CURRENT_BY_DIR: dict[str, str] = {}      # Bot 目录（逻辑路径）-> 当�
 FINGERPRINT_ATTR = "__agentgenerator_package_fingerprint__"
 
 
+RUNTIME_EXCLUDED_PREFIXES = ("tests/",)  # 测试与 scenarios.yaml 不属于运行工件：改测例不改变指纹，不误伤挂起会话
+
+
+def _runtime_manifest_bytes(raw: bytes) -> bytes:
+    """受管清单中与运行相关的部分（剔除 tests/ 下的文件）的规范化字节。清单损坏时退回原始字节。"""
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        files = {k: v for k, v in (data.get("files") or {}).items() if not k.startswith(RUNTIME_EXCLUDED_PREFIXES)}
+    except (ValueError, AttributeError):
+        return raw
+    return json.dumps({**data, "files": files}, ensure_ascii=False, sort_keys=True).encode("utf-8")
+
+
 def _package_fingerprint(bot_dir: Path, agent_dir: Path) -> bytes:
-    """受管清单 + custom/ 下全部文件内容：任何一处变化都会得到新的模块名（即热重载）。"""
+    """受管清单（剔除 tests/）+ custom/ 下全部文件内容：任何运行工件变化都会得到新的模块名（即热重载）。"""
     manifest = bot_dir / MANIFEST_NAME
     h = hashlib.sha256()
     if manifest.exists():
-        h.update(manifest.read_bytes())
+        h.update(_runtime_manifest_bytes(manifest.read_bytes()))
     else:
         h.update(str((agent_dir / "__init__.py").stat().st_mtime_ns).encode())
     custom = agent_dir / "custom"
@@ -179,7 +192,7 @@ def _package_fingerprint(bot_dir: Path, agent_dir: Path) -> bytes:
 
 
 def package_fingerprint(bot_dir: str | Path) -> str:
-    """完整代码包指纹（受管清单 + agent/custom/ 全部文件），十六进制。"""
+    """运行代码包指纹（受管清单剔除 tests/ + agent/custom/ 全部文件），十六进制。"""
     real = Path(bot_dir).resolve()
     return _package_fingerprint(real, real / "agent").hex()
 
@@ -252,6 +265,8 @@ class HostedRuntime:
         allowed_hosts: Collection[str] | None = None,
         allow_write_methods: bool = False,
         secret_origins: Mapping[str, Collection[str]] | None = None,
+        business_now: Any = None,
+        business_tz: str | None = None,
     ):
         self.generated_root = Path(generated_root)
         self._llm = llm
@@ -268,6 +283,8 @@ class HostedRuntime:
         base = {h.lower() for h in (allowed_hosts if allowed_hosts is not None else DEFAULT_ALLOWED_HOSTS)}
         self.allowed_hosts = frozenset(base | {h for h in map(host_of, self.endpoints.values()) if h})
         self.allow_write_methods = allow_write_methods
+        self.business_now = business_now      # 只读业务时钟（None = 系统当前日期）
+        self.business_tz = business_tz
         self.secret_origins = self._bind_secret_origins(secret_origins)
         self._secrets_lock = threading.RLock()
         self._deployment_secrets: frozenset[str] = frozenset(self.secrets.keys())
@@ -346,6 +363,8 @@ class HostedRuntime:
             allowed_hosts=self.allowed_hosts,
             allow_write_methods=self.allow_write_methods,
             secret_origins=origins_snap,
+            **{k: v for k, v in (("business_now", self.business_now), ("business_tz", self.business_tz))
+               if v is not None},
         )
 
     @staticmethod

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { useWorkbench } from '../context'
 import type { DevTicket, Gap, TicketStatus } from '../types'
-import { fmtTime, pct } from '../util'
+import { fmtTime } from '../util'
 
 // ---------------------------------------------------------------------------
 // 缺口清单
@@ -12,7 +12,6 @@ export function GapsPanel({ onJump }: { onJump?: () => void } = {}) {
   const [filter, setFilter] = useState<'all' | 'business' | 'dev'>('all')
   const gaps = view.gaps.filter((g) => filter === 'all' || g.owner_role === filter)
   const names = Object.fromEntries(view.canvas.nodes.map((n) => [n.id, n.name]))
-  const corr = view.correction
   const open = (g: Gap) => {
     if (g.edge_id) {
       select({ kind: 'edge', id: g.edge_id })
@@ -26,15 +25,6 @@ export function GapsPanel({ onJump }: { onJump?: () => void } = {}) {
   }
   return (
     <div className="panel-body">
-      <div className={`corr-card ${corr.degraded ? 'bad' : ''}`}>
-        <div className="corr-top">
-          <span>上游纠错率</span>
-          <b>{pct(corr.rate)}</b>
-          <span className="muted">阈值 {pct(corr.threshold)}</span>
-        </div>
-        <div className="corr-bar"><span style={{ width: `${Math.min(100, (corr.rate / Math.max(corr.threshold, 0.01)) * 100)}%` }} /></div>
-        <div className="corr-msg">{corr.message}</div>
-      </div>
       <div className="seg">
         {(['all', 'business', 'dev'] as const).map((f) => (
           <button key={f} className={filter === f ? 'on' : ''} onClick={() => setFilter(f)}>

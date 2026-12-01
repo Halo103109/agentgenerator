@@ -10,7 +10,7 @@
 4. **受控大模型**（提示词初稿、分流条件、规则草稿等，最高 medium；引用未声明字段时 low）。
 
 同一槽位多个来源结论一致时合并出处并取最高置信度；不一致时标记 ``conflict`` 并降级（标红待审）；
-与人工已确认（``user_confirmed``）的值不同的建议同样标为冲突，绝不静默覆盖人的决定。
+与人工已确认（``confirmed``）的值不同的建议同样标为冲突，绝不静默覆盖人的决定。
 所有建议都在当前 Spec 上按槽位顺序试应用一遍，无效或无变化的建议直接丢弃。
 """
 from __future__ import annotations
@@ -732,7 +732,7 @@ def generate_prefill(ctx: PrefillContext) -> list[PrefillProposal]:
         changed = [c for c in result.changed if not c.endswith(".needs_review")]
         if not changed:
             continue
-        confirmed = [c for c in changed if (m := ctx.field_meta.get(c)) is not None and m.status == "user_confirmed"]
+        confirmed = [c for c in changed if (m := ctx.field_meta.get(c)) is not None and m.status == "confirmed"]
         if confirmed:
             p.conflict = True
             p.confidence = _min_conf(p.confidence, "medium")  # type: ignore[assignment]

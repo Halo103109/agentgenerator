@@ -1,4 +1,4 @@
-"""M2 核心单元：SQLite 持久化、托管凭证、Typed Patch 引擎、确定性缺口引擎与上游纠错率。"""
+"""M2 核心单元：SQLite 持久化、托管凭证、Typed Patch 引擎、确定性缺口引擎与字段状态兼容。"""
 from __future__ import annotations
 
 import json
@@ -7,12 +7,15 @@ import stat
 import threading
 
 import pytest
+from pydantic import ValidationError
 
-from agentgenerator.gaps import compute_gaps, correction_rate
+from agentgenerator.builder import PrefillContext, generate_prefill
+from agentgenerator.config import Settings
+from agentgenerator.gaps import compute_gaps
 from agentgenerator.importer import import_workflow_json
 from agentgenerator.ir_to_spec import ir_to_spec
 from agentgenerator.models.ir import EdgeKind, ExecutionType
-from agentgenerator.models.workbench import DevTicket, FieldMeta, VerificationRecord, WorkbenchSession
+from agentgenerator.models.workbench import DevTicket, FieldMeta, GapReport, VerificationRecord, WorkbenchSession
 from agentgenerator.patching import (
     PatchError,
     api_hashes,
@@ -57,26 +60,27 @@ def codes(report) -> set[str]:
 def test_schema_and_file_permissions(db, tmp_path):
     assert db.schema_version() == 1
     tables = {r["name"] for r in db.query("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    assert {"workflows", "tainted_sources", "sessions", "tickets", "verifications"} <= tables
+    assert {"workflows", "workflow_snapshots", "sessions", "tickets", "verifications"} <= tables
+    assert "tainted_sources" not in tables
     assert stat.S_IMODE(os.stat(tmp_path / "ws.db").st_mode) == 0o600
 
 
-def test_workflow_snapshot_and_permanent_taint(db, tmp_path):
+def test_workflow_snapshot_persistence(db, tmp_path):
     repo = WorkflowRepo(db)
     broken = {"workflow_id": "wf1", "nodes": [{"id": "a", "properties": {"kind": "start"}}],
               "edges": [{"id": "e", "source": "a", "target": "ghost"}]}
     ir = import_workflow_json(broken)
     repo.save("wf1", ir)
     assert repo.get("wf1").source_hash == ir.source_hash
-    assert [d.code for d in repo.tainted(ir.source_hash)] == ["edge_dangling"]
+    assert repo.get_by_hash(ir.source_hash).source_hash == ir.source_hash
     fixed = import_workflow_json({**broken, "edges": []})
-    repo.save("wf1", fixed)  # 同 ID 覆盖导入：快照换成干净版本，但旧的含错源哈希永久保留
+    repo.save("wf1", fixed)  # 同 ID 覆盖导入：当前工作流换成新版，但历史 source_hash 快照仍保留
     assert repo.get("wf1").source_hash == fixed.source_hash
-    assert repo.import_errors_for("wf1", None) == []
-    assert repo.tainted(ir.source_hash) and not repo.tainted(fixed.source_hash)
+    assert repo.get_by_hash(ir.source_hash).source_hash == ir.source_hash
     # 重新打开数据库（模拟重启）数据仍在
     again = WorkspaceDB(tmp_path / "ws.db")
-    assert WorkflowRepo(again).get("wf1") is not None and WorkflowRepo(again).tainted(ir.source_hash)
+    assert WorkflowRepo(again).get("wf1").source_hash == fixed.source_hash
+    assert WorkflowRepo(again).get_by_hash(ir.source_hash).source_hash == ir.source_hash
     again.close()
 
 
@@ -243,7 +247,7 @@ def test_referenced_fields_projection(cpic_spec):
 
 
 # =============================================================================
-# 3. 缺口引擎 + 上游纠错率
+# 3. 缺口引擎与字段状态兼容
 # =============================================================================
 def test_bare_cpic_draft_gaps(cpic_ir):
     report = compute_gaps(ir_to_spec(cpic_ir), ir=cpic_ir)
@@ -255,7 +259,8 @@ def test_bare_cpic_draft_gaps(cpic_ir):
     gap = next(g for g in report.gaps if g.gap_id == "api_binding_missing:n_cpic_s4")
     assert gap.owner_role == "dev" and "getPolicy" in gap.message and gap.suggested_action
     assert {"agent_prompt_draft", "execution_type_unconfirmed"} <= codes(report)
-    assert report.correction.rate == 0 and not report.correction.degraded
+    assert "correction" not in GapReport.model_fields
+    assert not hasattr(Settings(_env_file=None), "upstream_correction_threshold")
 
 
 def test_assembled_cpic_has_only_verification_warnings(cpic_spec, cpic_ir, cpic_openapi):
@@ -310,13 +315,40 @@ def test_review_gaps_for_upstream_noise():
     assert "node_not_accepted" not in codes(compute_gaps(reviewed, ir=ir2))
 
 
-def test_upstream_correction_rate_and_degrade(cpic_spec, cpic_ir):
-    rate = correction_rate(cpic_spec, cpic_ir)
-    assert rate.total == 26 and rate.changed_edges == ["e_cpic_s7__cpic_s8"] and not rate.degraded
-    ops = [{"op": "set_node_execution_type", "node_id": f"n_cpic_s{i}", "execution_type": "agent"}
-           for i in (2, 3, 4, 5, 6, 7)]
-    ops += [{"op": "update_node_config", "node_id": "n_cpic_s1", "name": "接待"}]
-    noisy = apply_patch(cpic_spec, parse_ops(ops), ir=cpic_ir).spec
-    rate = correction_rate(noisy, cpic_ir)
-    assert rate.rate > 0.35 and rate.degraded and "上游仅作参考" in rate.message
-    assert "n_cpic_s1" in rate.changed_nodes
+def test_field_meta_legacy_status_compatibility(db, cpic_ir, cpic_openapi, cpic_assembly):
+    """老 SQLite 会话中的 5 种旧 FieldMeta.status 读取时自动映射为 unconfirmed / confirmed，且保留防覆盖保护。"""
+    repo = SessionRepo(db)
+    spec = ir_to_spec(cpic_ir)
+    base = generate_prefill(PrefillContext(spec=spec, ir=cpic_ir, docs={"cpic_core": cpic_openapi}, history=cpic_assembly))
+    filled = apply_patch(spec, [op for p in base for op in parse_ops(p.ops)], ir=cpic_ir).spec
+    edited = apply_patch(filled, parse_ops([
+        {"op": "update_edge", "edge_id": "e_cpic_s7__cpic_s8", "condition": "estimated_payout > 100"},
+    ])).spec
+    repo.create(WorkbenchSession(session_id="s_legacy", workflow_id="wf", spec=edited, baseline_spec=spec, revision=2))
+    legacy_meta = {
+        "nodes.n_cpic_s1.name": {"provenance": "upstream", "confidence": "high", "status": "imported", "detail": ""},
+        "nodes.n_cpic_s1.agent.instruction": {"provenance": "auto_default", "confidence": "low", "status": "auto_draft", "detail": ""},
+        "nodes.n_cpic_s4.api.operation_id": {"provenance": "openapi", "confidence": "high", "status": "ai_prefilled", "detail": ""},
+        "edges.e_cpic_s7__cpic_s8.condition": {"provenance": "user", "confidence": "high", "status": "user_confirmed", "detail": ""},
+        "nodes.n_cpic_s4.api.timeout_s": {"provenance": "chat", "confidence": "high", "status": "chat_applied", "detail": ""},
+    }
+    db.execute("UPDATE sessions SET field_meta = ? WHERE session_id = 's_legacy'",
+               (json.dumps(legacy_meta, ensure_ascii=False),))
+
+    loaded = repo.get("s_legacy")
+    assert loaded is not None
+    assert loaded.field_meta["nodes.n_cpic_s1.name"].status == "unconfirmed"
+    assert loaded.field_meta["nodes.n_cpic_s1.agent.instruction"].status == "unconfirmed"
+    assert loaded.field_meta["nodes.n_cpic_s4.api.operation_id"].status == "unconfirmed"
+    assert loaded.field_meta["edges.e_cpic_s7__cpic_s8.condition"].status == "confirmed"
+    assert loaded.field_meta["nodes.n_cpic_s4.api.timeout_s"].status == "confirmed"
+
+    # 旧 user_confirmed 读取为 confirmed 后，重新预填依然不会静默覆盖
+    proposals = generate_prefill(PrefillContext(
+        spec=loaded.spec, ir=cpic_ir, docs={"cpic_core": cpic_openapi},
+        history=cpic_assembly, field_meta=loaded.field_meta))
+    (p,) = proposals
+    assert p.slot == "edges.e_cpic_s7__cpic_s8" and p.conflict and "人工已确认" in p.reason
+
+    with pytest.raises(ValidationError):
+        FieldMeta(provenance="user", status="bogus")  # type: ignore[arg-type]
